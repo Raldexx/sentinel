@@ -1,0 +1,13 @@
+[package]
+name = "sentinel"
+version = "0.1.0"
+edition = "2021"
+description = "Know Your Security. A modular Rust security toolkit."
+license = "MIT"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }   # komut satırı argümanları
+thiserror = "1"                                   # düzgün hata türleri
+serde = { version = "1", features = ["derive"] }  # Finding'i ileride JSON'a çevirmek için
+tracing = "0.1"                                   # loglama
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # logları ekrana basmak için

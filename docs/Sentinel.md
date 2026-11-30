@@ -1,0 +1,337 @@
+# Sentinel — Rust Security Toolkit
+
+> **Tagline:** Know Your Security.  
+> **Language:** Rust  
+> **Project Type:** Modular Security Toolkit / CLI  
+> **Current Version:** v0.1.0  
+> **Status:** Planning  
+> **License:** MIT
+
+---
+
+## 1. Project Overview
+
+Sentinel, web uygulamalarının temel güvenlik yapılandırmalarını analiz etmek ve geliştiricilere anlaşılır güvenlik raporları sunmak amacıyla geliştirilen modüler bir Rust Security Toolkit projesidir.
+
+Temel hedef, güvenlik kontrollerini tek bir CLI aracı altında toplamak ve ilerleyen sürümlerde genişletilebilir bir modül sistemi oluşturmaktır.
+
+### Fark Yaratan Nokta
+
+Piyasada header ve TLS kontrolü yapan birçok araç var (securityheaders.com, Mozilla Observatory, testssl.sh, sslyze, nuclei). Sentinel'in farkı sadece "Rust ile yazıldı" olması değildir. Fark şudur:
+
+> Her bulgu üç şeyi söylemeli: **Ne eksik?** → **Neden önemli?** → **Nasıl düzeltilir?** (kopyalanıp yapıştırılabilir örnek satırla birlikte)
+
+Bu üçlü, her `Finding` (bulgu) modelinin zorunlu alanıdır.
+
+### Core Principles
+
+- Clear Security Reports (açıklayan, çözüm gösteren raporlar)
+
+- Modular Architecture (modül sistemi baştan vardır)
+
+- Memory Safety
+
+- Developer Friendly
+
+- Justified Dependencies (her bağımlılığın bir gerekçesi olmalı)
+
+- Performance
+
+---
+
+## 2. Technology Stack
+
+|Technology|Purpose|Ne zaman|
+|---|---|---|
+|Rust|Core development|v0.1|
+|Clap|CLI argument parsing|v0.1|
+|Thiserror|Hata türleri|v0.1|
+|Serde|Serialization|v0.1|
+|Tracing|Logging|v0.1|
+|Tokio|Async runtime|v0.2|
+|Reqwest (rustls)|HTTP client|v0.2|
+|Owo-colors|Renkli terminal çıktısı|v0.2|
+|Tokio-rustls|TLS el sıkışması, sertifikaya erişim|v0.3|
+|X509-parser|Sertifika alanlarını okuma|v0.3|
+|Serde JSON|JSON raporları|v0.4|
+
+**Not:** `reqwest` tek başına sertifikanın içini (kim verdi, ne zaman bitiyor) göstermez. Bu yüzden TLS aşamasında `tokio-rustls` ve `x509-parser` eklenir. Bu, "gereksiz bağımlılık" değil, gerekçeli bağımlılıktır.
+
+**Bilinçli olarak dışarıda bırakılanlar:** Ratatui (bkz. Future Ideas). Renkli çıktı için hafif bir paket yeterlidir.
+
+---
+
+## 3. Project Architecture
+
+```
+sentinel/
+├── Cargo.toml
+├── README.md
+├── LICENSE
+├── .gitignore
+│
+├── src/
+│   ├── main.rs
+│   ├── cli/
+│   │   ├── mod.rs
+│   │   └── commands.rs
+│   │
+│   ├── core/
+│   │   ├── mod.rs
+│   │   ├── check.rs        # Check trait (her kontrolün ortak arayüzü)
+│   │   ├── finding.rs      # Finding, Severity (ortak sonuç modeli)
+│   │   ├── registry.rs     # Kontrolleri kaydeden ve çalıştıran yapı
+│   │   ├── engine.rs       # Kontrolleri sırayla/paralel çalıştırır
+│   │   └── error.rs        # SentinelError (thiserror)
+│   │
+│   ├── checks/
+│   │   ├── mod.rs
+│   │   ├── headers/        # Her header için ayrı kontrol
+│   │   │   ├── mod.rs
+│   │   │   ├── hsts.rs
+│   │   │   ├── csp.rs
+│   │   │   └── ...
+│   │   └── tls.rs
+│   │
+│   ├── http/
+│   │   ├── mod.rs
+│   │   └── client.rs       # URL doğrulama, timeout, redirect, rate limit
+│   │
+│   ├── reports/
+│   │   ├── mod.rs
+│   │   ├── terminal.rs     # Renkli terminal raporu
+│   │   └── json.rs
+│   │
+│   └── config/
+│       ├── mod.rs
+│       └── settings.rs
+│
+├── tests/
+└── docs/
+```
+
+_Bu yapı başlangıç hedefidir; geliştirme ilerledikçe yeniden düzenlenebilir._
+
+### Ana Fikir: Check Trait'i
+
+Her güvenlik kontrolü aynı arayüzü uygular. Motor, kontrollerin içinde ne olduğunu bilmez; sadece çalıştırır.
+
+```rust
+// Taslak, v0.1'de tasarlanır
+pub trait Check {
+    fn name(&self) -> &'static str;
+    async fn run(&self, target: &Target) -> Result<Vec<Finding>, SentinelError>;
+}
+
+pub struct Finding {
+    pub check: String,       // hangi kontrol üretti
+    pub severity: Severity,  // Info / Low / Medium / High
+    pub title: String,       // Ne eksik?
+    pub why: String,         // Neden önemli?
+    pub fix: String,         // Nasıl düzeltilir?
+}
+```
+
+Bu iki yapı (`Check` ve `Finding`) en başta kurulur. Header kontrolleri, TLS kontrolü ve sonraki her şey bunların üzerine yazılır. Böylece modüler motor sonradan "eklenen" bir şey değil, temeldir.
+
+---
+
+## 4. Development Roadmap
+
+## Phase 1 — Foundation
+
+**Version: v0.1.0**
+
+Amaç: Projenin iskeletini ve ortak kurallarını (trait + sonuç modeli) oluşturmak.
+
+- Cargo projesini oluştur.
+- GitHub repository oluştur.
+- Cargo.toml bağımlılıklarını yapılandır (sadece v0.1 sütunundakiler).
+- CLI giriş noktasını oluştur.
+- Clap ile komut satırı argümanlarını tanımla (`sentinel scan <url>` iskeleti).
+- `SentinelError` ile temel hata yönetimini oluştur.
+- `Finding` ve `Severity` modelini tasarla.
+- `Check` trait'ini tasarla.
+- Tracing ile temel loglamayı kur.
+- İlk terminal çıktısını hazırla.
+- README.md oluştur.
+
+**Release Goal:** Sentinel terminal üzerinden çalışmalı; sahte (dummy) bir kontrolü `Check` trait'i üzerinden çalıştırıp bir `Finding` basabilmeli.
+
+## Phase 2 — HTTP Scanner + Security Headers (İlk Kullanılabilir Sürüm)
+
+**Version: v0.2.0**
+
+Amaç: `sentinel scan https://site.com` komutunun gerçekten işe yarar bir rapor üretmesi.
+
+HTTP altyapısı:
+
+- Tokio ve Reqwest entegrasyonu.
+- URL doğrulama sistemi.
+- HTTP response analizi (status code).
+- Redirect analizi.
+- Connection timeout yönetimi.
+- HTTP hata yönetimi.
+- Rate limiting (varsayılan olarak temkinli).
+- Tarama başlamadan önce izin uyarısı gösterme ("Yalnızca sahibi olduğun veya izin aldığın sistemleri tara").
+
+Security header kontrolleri (her biri bir `Check`):
+
+- Strict-Transport-Security
+- Content-Security-Policy
+- X-Content-Type-Options
+- X-Frame-Options
+- Referrer-Policy
+- Permissions-Policy
+- Eksik header tespiti.
+- Sonuçları önem seviyesine göre sınıflandırma.
+
+Rapor:
+
+- Renkli terminal çıktısı.
+- Her bulguda: ne eksik, neden önemli, nasıl düzeltilir.
+
+**Release Goal:** Kullanıcının izinli olarak belirttiği bir hedefe istek gönderip header'larını analiz eden, açıklamalı ve renkli rapor veren çalışan bir araç.
+
+## Phase 3 — TLS Analysis
+
+**Version: v0.3.0**
+
+Amaç: TLS yapılandırması hakkında anlaşılır bilgiler sunmak.
+
+- HTTPS kontrolü (site HTTP'de mi kalıyor, HTTPS'e yönleniyor mu).
+- `tokio-rustls` ile bağlantı kurup sertifikayı alma.
+- `x509-parser` ile sertifika bilgilerini inceleme (veren, konu, tarihler).
+- Sertifika geçerlilik kontrolü.
+- Sertifika süresi kontrolü (bitmeye yakınsa uyarı).
+- Sertifika doğrulama hatalarını raporlama.
+- TLS kontrolü de bir `Check` olarak yazılır.
+
+**Release Goal:** TLS yapılandırması hakkında anlaşılır sonuçlar sunabilmek.
+
+## Phase 4 — Reporting System
+
+**Version: v0.4.0**
+
+Amaç: Tarama sonuçlarını dışarı aktarabilmek.
+
+- `Finding` modeli zaten ortak olduğu için JSON'a çevirmek kolaydır.
+- JSON raporlama (Serde JSON).
+- Özet rapor sistemi (kaç High, kaç Medium vb.).
+- Warning ve Error sınıflandırması.
+- Tarama zamanını ve hedefi rapora kaydetme.
+- Rapor dosyası oluşturma (`--output report.json`).
+
+**Release Goal:** Tarama sonuçlarını JSON olarak kaydedebilmek.
+
+## Phase 5 — Modular Engine
+
+**Version: v0.5.0**
+
+Amaç: Baştan var olan modül yapısını kullanıcıya açmak ve olgunlaştırmak.
+
+- Kontrol kayıt sistemini (`registry`) tamamlama.
+- Kontrolleri etkinleştirme/devre dışı bırakma (`--only`, `--skip`).
+- Kontrol bazlı sonuç yönetimi.
+- Kontrol bağımlılıklarını yönetme (örn. TLS kontrolü HTTPS gerektirir).
+- Yeni kontrol eklemeyi kolaylaştırma ve bunu `docs/` içinde anlatma.
+
+**Release Goal:** Yeni güvenlik kontrolleri ana motoru değiştirmeden eklenebilmeli. (Bu zaten v0.1'den beri hedeflenen yapıdır; burada sadece cilalanır.)
+
+## Phase 6 — Testing & Optimization
+
+**Version: v0.6.0**
+
+Amaç: Stabilite ve performans.
+
+- Unit testler (her `Check` ayrı test edilir).
+- Integration testler (yerel sahte sunucu ile).
+- Hata senaryoları.
+- Timeout testleri.
+- Bellek kullanımını inceleme.
+- Gereksiz bağımlılıkları kaldırma.
+- Kod kalitesi kontrolleri.
+- Clippy ve Rustfmt.
+
+**Release Goal:** Stabil ve güvenilir bir sürüm adayı.
+
+## Phase 7 — Stable Release
+
+**Version: v1.0.0**
+
+- README son düzenlemeleri.
+- Kurulum dokümantasyonu.
+- Kullanım örnekleri.
+- CLI yardım ekranı.
+- Lisans kontrolü.
+- GitHub Releases.
+- İlk stabil sürüm.
+
+**Release Goal:** Sentinel v1.0.0 public release.
+
+---
+
+# 5. Security & Ethics
+
+Sentinel yalnızca kullanıcının sahip olduğu veya açıkça test izni aldığı sistemlerde kullanılmalıdır.
+
+- Yetkisiz tarama yapılmamalı.
+- Tarama istekleri kontrollü olmalı.
+- Rate limiting uygulanmalı.
+- Tarama başlamadan önce izin uyarısı gösterilmeli.
+- Hassas veriler raporlarda maskelenmeli.
+- Kullanıcıya yapılan kontroller açıkça gösterilmeli.
+- Varsayılan ayarlar güvenli olmalı.
+
+---
+
+# 6. Future Ideas
+
+v1.0 sonrasına bırakılan özellikler:
+
+- **Configuration Analyzer (ayrı iş):** Yerel projelerde yapılandırma dosyalarını inceleme (hassas veri kalıpları, hardcoded secret uyarıları, güvensiz varsayılanlar, yanlış pozitifleri azaltma, hassas değerleri maskeleme). Bu, "uzaktaki siteyi tara" işinden farklıdır; "yerel dosyalarda ara" işidir. v1.0 sonrasında ya yeni bir `Check` grubu olarak eklenir ya da ayrı bir araç olarak yapılır.
+- Terminal UI (Ratatui): Canlı ilerleme ekranı, modül durumları, dashboard. Yalnızca gerçekten canlı bir ekrana ihtiyaç duyulursa.
+- HTML report generation.
+- Custom security checks.
+- Plugin SDK.
+- Configuration profiles.
+- CI/CD integration.
+- GitHub Actions integration.
+- SARIF report support.
+- Multi-target authorized scanning.
+
+---
+
+# 7. Development Rules
+
+1. Her sürüm kendi başına çalışabilir olmalı.
+2. Her bağımlılığın yazılı bir gerekçesi olmalı; gerekçesi yoksa eklenmemeli.
+3. Her kontrol (`Check`) test edilebilir olmalı.
+4. Hatalar sessizce geçiştirilmemeli.
+5. Performans kadar kod okunabilirliği de önemli.
+6. Yeni özellik eklemeden önce mimari değerlendirilmelidir.
+7. Her sürüm GitHub üzerinde açıklanarak yayınlanmalıdır.
+8. Her `Finding` üç şeyi içermeli: ne eksik, neden önemli, nasıl düzeltilir.
+9. `Check` trait'i ve `Finding` modeli v0.1'de belirlenir; sonradan kırıcı değişiklik yapmaktan kaçınılır.
+
+---
+
+# 8. Current Progress
+
+|Version|Konu|Status|
+|---|---|---|
+|v0.1.0|Foundation + Check trait + Finding modeli|Not Started|
+|v0.2.0|HTTP Scanner + Security Headers (ilk kullanılabilir sürüm)|Not Started|
+|v0.3.0|TLS Analysis|Not Started|
+|v0.4.0|Reporting (JSON)|Not Started|
+|v0.5.0|Modular Engine|Not Started|
+|v0.6.0|Testing & Optimization|Not Started|
+|v1.0.0|Stable Release|Not Started|
+
+---
+
+**Project Vision**
+
+Sentinel should become a lightweight, modular and reliable security toolkit built with Rust.
+
+Not just another scanner. A toolkit designed around clarity, performance and extensibility.
