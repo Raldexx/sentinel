@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }      # command-line arguments
-thiserror = "1"                                      # readable error types
+thiserror = "2"                                      # readable error types
 serde = { version = "1", features = ["derive"] }     # Finding -> JSON later (v0.4)
 tracing = "0.1"                                      # logging
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # print the logs
