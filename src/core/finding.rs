@@ -2,31 +2,8 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::core::error::SentinelError;
-
-/// Taranan hedef.
-#[derive(Debug, Clone)]
-pub struct Target {
-    pub url: String,
-}
-
-impl Target {
-    /// v0.1: sadece çok basit bir doğrulama. Gerçek URL doğrulama v0.2'de.
-    pub fn parse(input: &str) -> Result<Self, SentinelError> {
-        let input = input.trim();
-        if input.starts_with("http://") || input.starts_with("https://") {
-            Ok(Self {
-                url: input.to_string(),
-            })
-        } else {
-            Err(SentinelError::InvalidTarget(input.to_string()))
-        }
-    }
-}
-
-// Low/Medium/High v0.2'deki header kontrollerinde kullanılacak.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Ordered from least to most serious, so findings can be sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum Severity {
     Info,
     Low,
@@ -37,16 +14,17 @@ pub enum Severity {
 impl fmt::Display for Severity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
-            Severity::Info => "BİLGİ",
-            Severity::Low => "DÜŞÜK",
-            Severity::Medium => "ORTA",
-            Severity::High => "YÜKSEK",
+            Severity::Info => "INFO",
+            Severity::Low => "LOW",
+            Severity::Medium => "MEDIUM",
+            Severity::High => "HIGH",
         };
         write!(f, "{s}")
     }
 }
 
-/// Her bulgu üç soruyu yanıtlar: ne eksik (title), neden önemli (why), nasıl düzelir (fix).
+/// Every finding answers three questions:
+/// what is wrong (title), why it matters (why), how to fix it (fix).
 #[derive(Debug, Clone, Serialize)]
 pub struct Finding {
     pub check: String,
@@ -54,4 +32,22 @@ pub struct Finding {
     pub title: String,
     pub why: String,
     pub fix: String,
+}
+
+impl Finding {
+    pub fn new(
+        check: &str,
+        severity: Severity,
+        title: impl Into<String>,
+        why: impl Into<String>,
+        fix: impl Into<String>,
+    ) -> Self {
+        Self {
+            check: check.to_string(),
+            severity,
+            title: title.into(),
+            why: why.into(),
+            fix: fix.into(),
+        }
+    }
 }

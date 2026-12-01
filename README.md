@@ -2,28 +2,50 @@
 
 > **Know Your Security.**
 
-Web uygulamalarının temel güvenlik yapılandırmasını analiz eden ve **ne eksik, neden önemli, nasıl düzeltilir** sorularını yanıtlayan modüler bir Rust CLI aracı.
+A modular Rust CLI that checks a website's basic security setup and tells you
+**what is wrong, why it matters, and how to fix it**.
 
-**Durum:** v0.1.0 (iskelet). Gerçek kontroller v0.2.0'da geliyor.
+**Status:** v0.2.0 - HTTP scanner and security header checks.
 
-## Kullanım
+## Usage
 
 ```bash
 cargo run -- scan https://example.com
+cargo run -- scan https://example.com --timeout 20
 cargo run -- --help
 ```
 
-Ayrıntılı log için:
+What v0.2 checks:
 
-```bash
-RUST_LOG=debug cargo run -- scan https://example.com
-```
+| Check | What it looks at |
+|---|---|
+| `https-redirect` | Does plain HTTP lead to HTTPS? Does HTTPS ever fall back to HTTP? |
+| `http-status` | Did the server answer with an error? |
+| `hsts` | Strict-Transport-Security |
+| `csp` | Content-Security-Policy |
+| `x-content-type-options` | X-Content-Type-Options |
+| `x-frame-options` | X-Frame-Options (or CSP `frame-ancestors`) |
+| `referrer-policy` | Referrer-Policy |
+| `permissions-policy` | Permissions-Policy |
 
-## Etik
+Every finding comes with a severity (HIGH, MEDIUM, LOW, INFO), the reason it
+matters, and a ready-to-copy fix.
 
-Sentinel'i **yalnızca sahibi olduğun veya açıkça test izni aldığın** sistemlerde kullan. Yetkisiz tarama yapma.
+Useful to know:
 
-## Geliştirme
+- Redirects are followed only within the same site (`example.com` and
+  `www.example.com` count as the same). A redirect to another host is reported
+  but **not** followed, because you are only authorized to test the host you typed.
+- Sentinel waits 500 ms between requests.
+- Colors turn off automatically when output is piped or `NO_COLOR` is set.
+- For debug logs: `RUST_LOG=debug cargo run -- scan https://example.com`
+
+## Ethics
+
+Use Sentinel **only on systems you own or have explicit permission to test.**
+Do not scan systems without authorization.
+
+## Development
 
 ```bash
 cargo test
@@ -31,8 +53,11 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-Yol haritası için `Sentinel.md` dosyasına bak.
+The roadmap is in `docs/Sentinel.md`.
 
-## Lisans
+To add a new check, implement the `Check` trait (`src/core/check.rs`) and add
+one line to `src/checks/mod.rs`.
+
+## License
 
 MIT

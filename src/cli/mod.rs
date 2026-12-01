@@ -12,9 +12,13 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Bir hedefi tara (yalnızca sahibi olduğun veya izin aldığın sistemler!)
+    /// Scan a target (only systems you own or have explicit permission to test!)
     Scan {
-        /// Taranacak adres, örn. https://example.com
+        /// Address to scan, e.g. https://example.com
         url: String,
+
+        /// Total time limit for each request, in seconds
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=120))]
+        timeout: u64,
     },
 }

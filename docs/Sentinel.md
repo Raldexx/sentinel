@@ -3,8 +3,8 @@
 > **Tagline:** Know Your Security.  
 > **Language:** Rust  
 > **Project Type:** Modular Security Toolkit / CLI  
-> **Current Version:** v0.1.0  
-> **Status:** Planning  
+> **Current Version:** v0.2.0  
+> **Status:** In Development  
 > **License:** MIT
 
 ---
@@ -49,8 +49,11 @@ Bu üçlü, her `Finding` (bulgu) modelinin zorunlu alanıdır.
 |Serde|Serialization|v0.1|
 |Tracing|Logging|v0.1|
 |Tokio|Async runtime|v0.2|
-|Reqwest (rustls)|HTTP client|v0.2|
+|Reqwest (rustls)|HTTP client (v0.13)|v0.2|
 |Owo-colors|Renkli terminal çıktısı|v0.2|
+|Async-trait|`dyn Check` içinde async fonksiyon (TLS kontrolü için)|v0.2|
+|Url|URL ayrıştırma ve doğrulama|v0.2|
+|Enable-ansi-support|Eski Windows konsollarında renkler (yalnızca Windows)|v0.2|
 |Tokio-rustls|TLS el sıkışması, sertifikaya erişim|v0.3|
 |X509-parser|Sertifika alanlarını okuma|v0.3|
 |Serde JSON|JSON raporları|v0.4|
@@ -69,6 +72,8 @@ sentinel/
 ├── README.md
 ├── LICENSE
 ├── .gitignore
+├── .github/
+│   └── dependabot.yml
 │
 ├── src/
 │   ├── main.rs
@@ -79,32 +84,30 @@ sentinel/
 │   ├── core/
 │   │   ├── mod.rs
 │   │   ├── check.rs        # Check trait (her kontrolün ortak arayüzü)
+│   │   ├── context.rs      # ScanContext, HttpResponse (kontrollerin okuduğu veri)
 │   │   ├── finding.rs      # Finding, Severity (ortak sonuç modeli)
-│   │   ├── registry.rs     # Kontrolleri kaydeden ve çalıştıran yapı
-│   │   ├── engine.rs       # Kontrolleri sırayla/paralel çalıştırır
+│   │   ├── target.rs       # Doğrulanmış hedef URL
+│   │   ├── engine.rs       # Kontrolleri çalıştırır, her kontrolün sonucunu tutar
 │   │   └── error.rs        # SentinelError (thiserror)
 │   │
 │   ├── checks/
-│   │   ├── mod.rs
-│   │   ├── headers/        # Her header için ayrı kontrol
-│   │   │   ├── mod.rs
-│   │   │   ├── hsts.rs
-│   │   │   ├── csp.rs
-│   │   │   └── ...
-│   │   └── tls.rs
+│   │   ├── mod.rs          # Varsayılan kontrol listesi
+│   │   ├── http.rs         # https-redirect, http-status
+│   │   ├── headers.rs      # 6 güvenlik header'ı (her biri küçük bir fonksiyon)
+│   │   └── tls.rs          # (v0.3)
 │   │
 │   ├── http/
 │   │   ├── mod.rs
-│   │   └── client.rs       # URL doğrulama, timeout, redirect, rate limit
+│   │   └── client.rs       # Timeout, redirect, rate limit
 │   │
 │   ├── reports/
 │   │   ├── mod.rs
 │   │   ├── terminal.rs     # Renkli terminal raporu
-│   │   └── json.rs
+│   │   └── json.rs         # (v0.4)
 │   │
 │   └── config/
 │       ├── mod.rs
-│       └── settings.rs
+│       └── settings.rs     # Varsayılan tarama ayarları
 │
 ├── tests/
 └── docs/
@@ -117,14 +120,22 @@ _Bu yapı başlangıç hedefidir; geliştirme ilerledikçe yeniden düzenlenebil
 Her güvenlik kontrolü aynı arayüzü uygular. Motor, kontrollerin içinde ne olduğunu bilmez; sadece çalıştırır.
 
 ```rust
-// Taslak, v0.1'de tasarlanır
-pub trait Check {
+// Gerçek hali: src/core/check.rs
+#[async_trait]
+pub trait Check: Send + Sync {
     fn name(&self) -> &'static str;
-    async fn run(&self, target: &Target) -> Result<Vec<Finding>, SentinelError>;
+    async fn run(&self, ctx: &ScanContext) -> Result<Vec<Finding>, SentinelError>;
+}
+
+// Kontroller isteği kendileri atmaz; HTTP isteğini tarama başında bir kez yapılır
+// ve sonuç ScanContext içinde kontrollere verilir.
+pub struct ScanContext {
+    pub target: Target,
+    pub response: HttpResponse,
 }
 
 pub struct Finding {
-    pub check: String,       // hangi kontrol üretti
+    pub check: String,
     pub severity: Severity,  // Info / Low / Medium / High
     pub title: String,       // Ne eksik?
     pub why: String,         // Neden önemli?
@@ -172,7 +183,8 @@ HTTP altyapısı:
 - Redirect analizi.
 - Connection timeout yönetimi.
 - HTTP hata yönetimi.
-- Rate limiting (varsayılan olarak temkinli).
+- Rate limiting (varsayılan olarak temkinli: istekler arasında 500 ms bekleme).
+- Yalnızca aynı siteye giden redirect'ler takip edilir (`www` farkı sayılmaz). Başka host'a giden redirect takip edilmez, raporda belirtilir; çünkü kullanıcı yalnızca yazdığı host için izinlidir.
 - Tarama başlamadan önce izin uyarısı gösterme ("Yalnızca sahibi olduğun veya izin aldığın sistemleri tara").
 
 Security header kontrolleri (her biri bir `Check`):
@@ -320,8 +332,8 @@ v1.0 sonrasına bırakılan özellikler:
 
 |Version|Konu|Status|
 |---|---|---|
-|v0.1.0|Foundation + Check trait + Finding modeli|Not Started|
-|v0.2.0|HTTP Scanner + Security Headers (ilk kullanılabilir sürüm)|Not Started|
+|v0.1.0|Foundation + Check trait + Finding modeli|Done|
+|v0.2.0|HTTP Scanner + Security Headers (ilk kullanılabilir sürüm)|Done|
 |v0.3.0|TLS Analysis|Not Started|
 |v0.4.0|Reporting (JSON)|Not Started|
 |v0.5.0|Modular Engine|Not Started|

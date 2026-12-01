@@ -2,37 +2,32 @@ use tracing::info;
 
 use crate::checks;
 use crate::cli::{Cli, Commands};
-use crate::core::{engine::Engine, error::SentinelError, finding::Target};
+use crate::config::settings::ScanSettings;
+use crate::core::{context::ScanContext, engine::Engine, error::SentinelError, target::Target};
+use crate::http::client::HttpClient;
+use crate::reports::terminal;
 
-pub fn run(cli: Cli) -> Result<(), SentinelError> {
+pub async fn run(cli: Cli) -> Result<(), SentinelError> {
     match cli.command {
-        Commands::Scan { url } => scan(url),
+        Commands::Scan { url, timeout } => scan(url, timeout).await,
     }
 }
 
-fn scan(url: String) -> Result<(), SentinelError> {
+async fn scan(url: String, timeout_secs: u64) -> Result<(), SentinelError> {
     let target = Target::parse(&url)?;
-    info!(target = %target.url, "tarama başlıyor");
+    info!(target = %target.url, "scan starting");
 
+    // Printed to stderr so it never ends up inside piped or saved reports.
+    eprintln!("Only scan systems you own or have explicit permission to test.");
+
+    let settings = ScanSettings::default().with_timeout_secs(timeout_secs);
+    let mut client = HttpClient::new(settings)?;
+    let response = client.fetch(&target).await?;
+
+    let ctx = ScanContext { target, response };
     let engine = Engine::new(checks::default_checks());
-    let findings = engine.run(&target)?;
+    let results = engine.run(&ctx).await?;
 
-    println!(
-        "Sentinel v{} - Know Your Security.",
-        env!("CARGO_PKG_VERSION")
-    );
-    println!("Hedef: {}", target.url);
-    println!("Çalışan kontrol sayısı: {}", engine.check_count());
-    println!();
-
-    if findings.is_empty() {
-        println!("Bulgu yok.");
-    }
-    for f in &findings {
-        println!("[{}] {}  ({})", f.severity, f.title, f.check);
-        println!("  Neden önemli : {}", f.why);
-        println!("  Nasıl düzelir: {}", f.fix);
-        println!();
-    }
+    terminal::print(&ctx, &results);
     Ok(())
 }

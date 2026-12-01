@@ -1,13 +1,24 @@
 [package]
 name = "sentinel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Know Your Security. A modular Rust security toolkit."
 license = "MIT"
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }   # komut satırı argümanları
-thiserror = "1"                                   # düzgün hata türleri
-serde = { version = "1", features = ["derive"] }  # Finding'i ileride JSON'a çevirmek için
-tracing = "0.1"                                   # loglama
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # logları ekrana basmak için
+clap = { version = "4", features = ["derive"] }      # command-line arguments
+thiserror = "1"                                      # readable error types
+serde = { version = "1", features = ["derive"] }     # Finding -> JSON later (v0.4)
+tracing = "0.1"                                      # logging
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # print the logs
+tokio = { version = "1", features = ["rt", "macros", "time"] }       # async runtime
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }  # HTTP client
+url = "2"                                            # URL parsing and validation
+async-trait = "0.1"                                  # async fn in `dyn Check` (TLS check needs it in v0.3)
+owo-colors = { version = "4", features = ["supports-colors"] }       # colors, respects NO_COLOR / non-terminals
+
+[target.'cfg(windows)'.dependencies]
+enable-ansi-support = "0.3"                          # makes colors work in older Windows consoles
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "time"] }  # local test servers

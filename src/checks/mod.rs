@@ -1,8 +1,13 @@
-pub mod demo;
+pub mod headers;
+pub mod http;
 
 use crate::core::check::Check;
 
-/// Varsayılan olarak çalışacak kontroller. v0.2'de header kontrolleri buraya eklenecek.
+/// The checks that run by default.
+/// To add a new check: write it, then add one line here.
 pub fn default_checks() -> Vec<Box<dyn Check>> {
-    vec![Box::new(demo::DemoCheck)]
+    let mut checks: Vec<Box<dyn Check>> = Vec::new();
+    checks.extend(http::all());
+    checks.extend(headers::all());
+    checks
 }

@@ -4,6 +4,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # One PR for all updates, so it does not flood you with a PR per package
     groups:
       rust-dependencies:
         patterns:
