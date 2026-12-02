@@ -26,4 +26,7 @@ pub enum SentinelError {
 
     #[error("check '{check}' failed: {reason}")]
     CheckFailed { check: String, reason: String },
+
+    #[error("could not write the report to {path}: {reason}")]
+    ReportFailed { path: String, reason: String },
 }

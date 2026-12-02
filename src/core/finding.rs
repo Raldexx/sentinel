@@ -4,6 +4,7 @@ use serde::Serialize;
 
 /// Ordered from least to most serious, so findings can be sorted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,
     Low,

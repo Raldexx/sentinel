@@ -3,7 +3,7 @@
 > **Tagline:** Know Your Security.  
 > **Language:** Rust  
 > **Project Type:** Modular Security Toolkit / CLI  
-> **Current Version:** v0.3.0  
+> **Current Version:** v0.4.0  
 > **Status:** In Development  
 > **License:** MIT
 
@@ -105,7 +105,8 @@ sentinel/
 │   ├── reports/
 │   │   ├── mod.rs
 │   │   ├── terminal.rs     # Renkli terminal raporu
-│   │   └── json.rs         # (v0.4)
+│   │   ├── json.rs         # JSON raporu
+│   │   └── summary.rs      # Özet sayıları ve bulgu sıralaması (ortak)
 │   │
 │   └── config/
 │       ├── mod.rs
@@ -245,6 +246,15 @@ Amaç: Tarama sonuçlarını dışarı aktarabilmek.
 - Tarama zamanını ve hedefi rapora kaydetme.
 - Rapor dosyası oluşturma (`--output report.json`).
 
+**Uygulama notları (v0.4.0):**
+
+- `--output report.json` JSON raporu yazar; terminal raporu yine basılır. Var olan dosyanın üzerine yazılır.
+- Rapor: sürüm, hedef, tarama zamanı (UTC, RFC 3339), yanıt bilgisi, özet (High/Medium/Low/Info sayıları), çalışan kontroller, bulgular (en ciddi önce) ve `errors`.
+- Warning/Error ayrımı: `findings` hedefteki güvenlik sorunlarıdır (ciddiyet zaten `Severity` ile belirtilir). `errors` taramanın kendisindeki sorunlardır (sayfa yüklenemedi, kontrol çalışamadı). `errors` boşsa tarama eksiksiz bitmiştir.
+- Tarama başarısız olsa da rapor yazılır (`response: null`, `errors` dolu). Rapor yazılamazsa asıl hata gizlenmez.
+- Tarih biçimi için ayrı bir kütüphane eklenmedi, tek fonksiyon yeterli.
+- Terminal ve JSON aynı özet ve sıralama kodunu kullanır (`reports/summary.rs`), böylece sayılar birbirinden ayrılmaz.
+
 **Release Goal:** Tarama sonuçlarını JSON olarak kaydedebilmek.
 
 ## Phase 5 — Modular Engine
@@ -346,7 +356,7 @@ v1.0 sonrasına bırakılan özellikler:
 |v0.1.0|Foundation + Check trait + Finding modeli|Done|
 |v0.2.0|HTTP Scanner + Security Headers (ilk kullanılabilir sürüm)|Done|
 |v0.3.0|TLS Analysis|Done|
-|v0.4.0|Reporting (JSON)|Not Started|
+|v0.4.0|Reporting (JSON)|Done|
 |v0.5.0|Modular Engine|Not Started|
 |v0.6.0|Testing & Optimization|Not Started|
 |v1.0.0|Stable Release|Not Started|

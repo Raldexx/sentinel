@@ -1,5 +1,7 @@
 pub mod commands;
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 
 /// Sentinel - Know Your Security.
@@ -20,5 +22,9 @@ pub enum Commands {
         /// Total time limit for each request, in seconds
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=120))]
         timeout: u64,
+
+        /// Also save the result as a JSON report in this file (an existing file is replaced)
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
     },
 }

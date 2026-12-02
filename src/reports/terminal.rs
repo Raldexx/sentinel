@@ -1,10 +1,7 @@
 use owo_colors::{OwoColorize, Stream};
 
-use crate::core::{
-    context::ScanContext,
-    engine::CheckResult,
-    finding::{Finding, Severity},
-};
+use crate::core::{context::ScanContext, engine::CheckResult, finding::Severity};
+use crate::reports::summary::{sorted_findings, Summary};
 
 const WHY_LABEL: &str = "  Why it matters: ";
 const FIX_LABEL: &str = "  How to fix:     ";
@@ -45,8 +42,7 @@ pub fn print(ctx: &ScanContext, results: &[CheckResult]) {
 /// (when only the TLS check could run).
 pub fn print_results(results: &[CheckResult]) {
     // Most serious first.
-    let mut findings: Vec<&Finding> = results.iter().flat_map(|c| &c.findings).collect();
-    findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
+    let findings = sorted_findings(results);
 
     if findings.is_empty() {
         println!("{}", green("No findings. All checks passed."));
@@ -78,13 +74,10 @@ pub fn print_results(results: &[CheckResult]) {
     }
     println!();
 
-    let count = |s: Severity| findings.iter().filter(|f| f.severity == s).count();
+    let summary = Summary::from_findings(&findings);
     println!(
         "Summary: {} high, {} medium, {} low, {} info",
-        count(Severity::High),
-        count(Severity::Medium),
-        count(Severity::Low),
-        count(Severity::Info)
+        summary.high, summary.medium, summary.low, summary.info
     );
 }
 

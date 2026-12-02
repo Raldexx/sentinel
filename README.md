@@ -5,17 +5,18 @@
 A modular Rust CLI that checks a website's basic security setup and tells you
 **what is wrong, why it matters, and how to fix it**.
 
-**Status:** v0.3.0 - HTTP scanner, security header checks and TLS certificate check.
+**Status:** v0.4.0 - HTTP scanner, security header checks, TLS certificate check and JSON reports.
 
 ## Usage
 
 ```bash
 cargo run -- scan https://example.com
 cargo run -- scan https://example.com --timeout 20
+cargo run -- scan https://example.com --output report.json
 cargo run -- --help
 ```
 
-What v0.3 checks:
+What v0.4 checks:
 
 | Check | What it looks at |
 |---|---|
@@ -47,6 +48,14 @@ Useful to know:
 - If the page itself cannot be loaded because of the connection (a broken
   certificate does this), Sentinel still runs the TLS check on its own to show why.
 - Sentinel waits 500 ms between requests (and before the TLS connection).
+- `--output report.json` saves the result as JSON as well (the terminal report is
+  still printed; an existing file is replaced). The file has the target, the scan
+  time (UTC), the response, a summary (count per severity), the checks that ran,
+  all findings (most serious first) and `errors`.
+- `findings` are security problems on the target. `errors` are problems with the
+  scan itself (for example the page could not be loaded). If `errors` is empty,
+  the scan is complete. A report is also written when the scan fails, so the
+  reason is recorded.
 - Colors turn off automatically when output is piped or `NO_COLOR` is set.
 - For debug logs: `RUST_LOG=debug cargo run -- scan https://example.com`
 

@@ -1,6 +1,6 @@
 [package]
 name = "sentinel"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Know Your Security. A modular Rust security toolkit."
 license = "MIT"
@@ -8,7 +8,8 @@ license = "MIT"
 [dependencies]
 clap = { version = "4", features = ["derive"] }      # command-line arguments
 thiserror = "2"                                      # readable error types
-serde = { version = "1", features = ["derive"] }     # Finding -> JSON later (v0.4)
+serde = { version = "1", features = ["derive"] }     # turns findings and reports into JSON
+serde_json = "1"                                     # writes the JSON report
 tracing = "0.1"                                      # logging
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # print the logs
 tokio = { version = "1", features = ["rt", "macros", "time", "net"] } # async runtime (net: TLS connection)
