@@ -1,6 +1,6 @@
 [package]
 name = "sentinel"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Know Your Security. A modular Rust security toolkit."
 license = "MIT"
@@ -11,14 +11,19 @@ thiserror = "2"                                      # readable error types
 serde = { version = "1", features = ["derive"] }     # Finding -> JSON later (v0.4)
 tracing = "0.1"                                      # logging
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # print the logs
-tokio = { version = "1", features = ["rt", "macros", "time"] }       # async runtime
+tokio = { version = "1", features = ["rt", "macros", "time", "net"] } # async runtime (net: TLS connection)
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }  # HTTP client
 url = "2"                                            # URL parsing and validation
-async-trait = "0.1"                                  # async fn in `dyn Check` (TLS check needs it in v0.3)
+async-trait = "0.1"                                  # async fn in `dyn Check` (the TLS check needs it)
 owo-colors = { version = "4", features = ["supports-colors"] }       # colors, respects NO_COLOR / non-terminals
+
+tokio-rustls = "0.26"                                # TLS handshake, gives access to the server certificate
+x509-parser = "0.18"                                 # reads certificate fields (issuer, subject, dates)
+rustls-platform-verifier = "0.7"                     # same trust check reqwest uses (OS certificate store)
 
 [target.'cfg(windows)'.dependencies]
 enable-ansi-support = "0.3"                          # makes colors work in older Windows consoles
 
 [dev-dependencies]
 tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "time"] }  # local test servers
+rcgen = "0.14"                                       # makes throwaway certificates for the TLS tests

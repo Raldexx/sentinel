@@ -24,8 +24,6 @@ pub enum SentinelError {
         reason: String,
     },
 
-    // Only used by tests for now; the TLS check (v0.3) will use it for real.
-    #[allow(dead_code)]
     #[error("check '{check}' failed: {reason}")]
     CheckFailed { check: String, reason: String },
 }

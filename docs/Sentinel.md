@@ -3,7 +3,7 @@
 > **Tagline:** Know Your Security.  
 > **Language:** Rust  
 > **Project Type:** Modular Security Toolkit / CLI  
-> **Current Version:** v0.2.0  
+> **Current Version:** v0.3.0  
 > **Status:** In Development  
 > **License:** MIT
 
@@ -56,6 +56,8 @@ Bu üçlü, her `Finding` (bulgu) modelinin zorunlu alanıdır.
 |Enable-ansi-support|Eski Windows konsollarında renkler (yalnızca Windows)|v0.2|
 |Tokio-rustls|TLS el sıkışması, sertifikaya erişim|v0.3|
 |X509-parser|Sertifika alanlarını okuma|v0.3|
+|Rustls-platform-verifier|Sertifikanın güvenilir olup olmadığını işletim sisteminin sertifika deposuna sormak (`reqwest` ile aynı kontrol)|v0.3|
+|Rcgen (yalnızca test)|TLS testleri için geçici sertifika üretmek|v0.3|
 |Serde JSON|JSON raporları|v0.4|
 
 **Not:** `reqwest` tek başına sertifikanın içini (kim verdi, ne zaman bitiyor) göstermez. Bu yüzden TLS aşamasında `tokio-rustls` ve `x509-parser` eklenir. Bu, "gereksiz bağımlılık" değil, gerekçeli bağımlılıktır.
@@ -94,7 +96,7 @@ sentinel/
 │   │   ├── mod.rs          # Varsayılan kontrol listesi
 │   │   ├── http.rs         # https-redirect, http-status
 │   │   ├── headers.rs      # 6 güvenlik header'ı (her biri küçük bir fonksiyon)
-│   │   └── tls.rs          # (v0.3)
+│   │   └── tls.rs          # sertifika kontrolü
 │   │
 │   ├── http/
 │   │   ├── mod.rs
@@ -219,6 +221,15 @@ Amaç: TLS yapılandırması hakkında anlaşılır bilgiler sunmak.
 - Sertifika doğrulama hatalarını raporlama.
 - TLS kontrolü de bir `Check` olarak yazılır.
 
+**Uygulama notları (v0.3.0):**
+
+- Tek bağlantı yeterli: doğrulayıcı sertifikayı reddetmez ama işletim sisteminin kararını not eder. Böylece süresi dolmuş, kendi imzalı veya yanlış isimli sertifikanın da içi okunur.
+- Sertifika sağlıklıysa kontrol sessiz geçer (PASS). Veren, konu ve tarihler bir sorun varsa yanında INFO olarak gösterilir.
+- Süre uyarısı: 30 gün veya daha az kala MEDIUM, 7 gün veya daha az kala HIGH. Süresi dolmuşsa veya henüz başlamamışsa HIGH.
+- Bağlantı kurulamazsa veya el sıkışma başarısız olursa bu hata değil `Finding` olarak döner, böylece tarama yarıda kesilmez.
+- Sayfa sertifika yüzünden hiç yüklenemezse (`reqwest` reddeder), CLI TLS kontrolünü tek başına çalıştırıp nedeni gösterir.
+- Testler: tarih hesapları saf birim testlerle, bağlantı senaryoları yerel bir TLS sunucusuyla (internet gerekmez) sınanır.
+
 **Release Goal:** TLS yapılandırması hakkında anlaşılır sonuçlar sunabilmek.
 
 ## Phase 4 — Reporting System
@@ -334,7 +345,7 @@ v1.0 sonrasına bırakılan özellikler:
 |---|---|---|
 |v0.1.0|Foundation + Check trait + Finding modeli|Done|
 |v0.2.0|HTTP Scanner + Security Headers (ilk kullanılabilir sürüm)|Done|
-|v0.3.0|TLS Analysis|Not Started|
+|v0.3.0|TLS Analysis|Done|
 |v0.4.0|Reporting (JSON)|Not Started|
 |v0.5.0|Modular Engine|Not Started|
 |v0.6.0|Testing & Optimization|Not Started|

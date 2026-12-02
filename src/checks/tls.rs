@@ -1,0 +1,781 @@
+//! TLS check (v0.3).
+//!
+//! `reqwest` hides the certificate, so this check makes its own connection to
+//! the host the user typed. One connection does everything:
+//!
+//! 1. We connect with a verifier that never refuses a certificate. It still
+//!    asks the operating system's trust store (the same one `reqwest` uses)
+//!    whether the certificate is trustworthy, and writes the answer down.
+//! 2. Because nothing is refused, we can read the certificate even when it is
+//!    expired, self-signed or issued for another name. That is exactly when
+//!    the details are most useful.
+//! 3. The certificate is read with `x509-parser`; the answer from step 1 and
+//!    the dates inside the certificate become findings.
+
+use std::{
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use async_trait::async_trait;
+use rustls_platform_verifier::Verifier;
+use tokio::{
+    net::TcpStream,
+    time::{sleep, timeout},
+};
+use tokio_rustls::{
+    rustls::{
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        crypto::aws_lc_rs,
+        pki_types::{CertificateDer, ServerName, UnixTime},
+        CertificateError, ClientConfig, DigitallySignedStruct, Error as RustlsError,
+        SignatureScheme,
+    },
+    TlsConnector,
+};
+use tracing::debug;
+use url::Host;
+use x509_parser::prelude::*;
+
+use crate::{
+    config::settings::ScanSettings,
+    core::{
+        check::Check,
+        context::ScanContext,
+        error::SentinelError,
+        finding::{Finding, Severity},
+        target::Target,
+    },
+};
+
+const NAME: &str = "tls";
+const SECONDS_PER_DAY: i64 = 86_400;
+/// Warn when the certificate has this many days (or fewer) left.
+const WARN_DAYS: i64 = 30;
+/// Warn loudly when it has this many days (or fewer) left.
+const URGENT_DAYS: i64 = 7;
+
+pub fn all(settings: &ScanSettings) -> Vec<Box<dyn Check>> {
+    vec![Box::new(TlsCheck::new(settings))]
+}
+
+/// Connects over TLS, reads the server certificate and judges it.
+pub struct TlsCheck {
+    timeout: Duration,
+    pause_before_connect: Duration,
+}
+
+impl TlsCheck {
+    pub fn new(settings: &ScanSettings) -> Self {
+        Self {
+            timeout: settings.timeout,
+            pause_before_connect: settings.min_request_interval,
+        }
+    }
+
+    /// Runs the whole check against a target. Public so the CLI can also run
+    /// it alone when the page itself could not be loaded (often because of
+    /// the certificate).
+    pub async fn inspect(&self, target: &Target) -> Result<Vec<Finding>, SentinelError> {
+        let endpoint = Endpoint::from_target(target)?;
+        // This is one more connection to the host, so the same polite pause applies.
+        sleep(self.pause_before_connect).await;
+        let probe = self.probe(&endpoint).await?;
+        Ok(analyze(&probe, &endpoint.label, now_unix()))
+    }
+
+    async fn probe(&self, endpoint: &Endpoint) -> Result<Probe, SentinelError> {
+        let state = Arc::new(Mutex::new(Captured::default()));
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let inner = Verifier::new(provider.clone()).map_err(|e| check_failed(e.to_string()))?;
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| check_failed(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(CaptureVerifier {
+                inner,
+                state: state.clone(),
+            }))
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(config));
+
+        debug!(endpoint = %endpoint.label, "starting TLS handshake");
+        let attempt = timeout(self.timeout, async {
+            let tcp = TcpStream::connect((endpoint.connect_host.as_str(), endpoint.port))
+                .await
+                .map_err(|e| Failure::Connect(e.to_string()))?;
+            connector
+                .connect(endpoint.server_name.clone(), tcp)
+                .await
+                .map_err(|e| Failure::Handshake(e.to_string()))?;
+            Ok::<(), Failure>(())
+        })
+        .await;
+
+        let failure = match attempt {
+            Ok(Ok(())) => None,
+            Ok(Err(f)) => Some(f),
+            Err(_) => Some(Failure::Timeout),
+        };
+        let captured = std::mem::take(&mut *state.lock().unwrap_or_else(|e| e.into_inner()));
+        Ok(Probe { captured, failure })
+    }
+}
+
+#[async_trait]
+impl Check for TlsCheck {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    async fn run(&self, ctx: &ScanContext) -> Result<Vec<Finding>, SentinelError> {
+        self.inspect(&ctx.target).await
+    }
+}
+
+fn check_failed(reason: String) -> SentinelError {
+    SentinelError::CheckFailed {
+        check: NAME.to_string(),
+        reason,
+    }
+}
+
+// ---------------------------------------------------------------- connection
+
+/// Where to connect. Always the host the user typed (that is the host they
+/// are authorized to test). An `http://` target is checked on port 443.
+struct Endpoint {
+    connect_host: String,
+    port: u16,
+    server_name: ServerName<'static>,
+    /// "host:port", for messages.
+    label: String,
+}
+
+impl Endpoint {
+    fn from_target(target: &Target) -> Result<Self, SentinelError> {
+        let url = &target.url;
+        let port = if url.scheme() == "https" {
+            url.port_or_known_default().unwrap_or(443)
+        } else {
+            443
+        };
+        let (connect_host, server_name) = match url.host() {
+            Some(Host::Domain(d)) => {
+                let name = ServerName::try_from(d.to_string())
+                    .map_err(|e| check_failed(format!("'{d}' is not a valid host name: {e}")))?;
+                (d.to_string(), name)
+            }
+            Some(Host::Ipv4(ip)) => (ip.to_string(), ServerName::IpAddress(IpAddr::V4(ip).into())),
+            Some(Host::Ipv6(ip)) => (ip.to_string(), ServerName::IpAddress(IpAddr::V6(ip).into())),
+            None => return Err(check_failed("target has no host".to_string())),
+        };
+        let label = format!("{connect_host}:{port}");
+        Ok(Self {
+            connect_host,
+            port,
+            server_name,
+            label,
+        })
+    }
+}
+
+/// What we learned during the handshake.
+#[derive(Debug, Default)]
+struct Captured {
+    /// The certificates the server sent, DER encoded, server certificate first.
+    chain: Vec<Vec<u8>>,
+    /// The operating system's verdict on that chain. `None` if we never got that far.
+    verdict: Option<Result<(), RustlsError>>,
+}
+
+#[derive(Debug)]
+enum Failure {
+    Connect(String),
+    Timeout,
+    Handshake(String),
+}
+
+#[derive(Debug)]
+struct Probe {
+    captured: Captured,
+    failure: Option<Failure>,
+}
+
+/// Asks the real (OS) verifier for its opinion and writes it down, but never
+/// refuses the certificate, so the handshake finishes and we can read it.
+/// Only used to look at the certificate; no data is ever sent over this connection.
+#[derive(Debug)]
+struct CaptureVerifier {
+    inner: Verifier,
+    state: Arc<Mutex<Captured>>,
+}
+
+impl ServerCertVerifier for CaptureVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        let verdict = self
+            .inner
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+            .map(|_| ());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.chain = std::iter::once(end_entity)
+            .chain(intermediates)
+            .map(|c| c.as_ref().to_vec())
+            .collect();
+        state.verdict = Some(verdict);
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+// --------------------------------------------------------------- certificate
+
+/// The parts of a certificate the report talks about.
+#[derive(Debug, Clone)]
+struct CertInfo {
+    subject: String,
+    issuer: String,
+    self_signed: bool,
+    /// Unix timestamps (seconds).
+    not_before: i64,
+    not_after: i64,
+    /// "YYYY-MM-DD", for messages.
+    not_before_date: String,
+    not_after_date: String,
+}
+
+fn parse_cert(der: &[u8]) -> Result<CertInfo, String> {
+    let (_, cert) = X509Certificate::from_der(der).map_err(|e| e.to_string())?;
+    let validity = cert.validity();
+    Ok(CertInfo {
+        subject: name_text(cert.subject()),
+        issuer: name_text(cert.issuer()),
+        self_signed: cert.subject().as_raw() == cert.issuer().as_raw(),
+        not_before: validity.not_before.timestamp(),
+        not_after: validity.not_after.timestamp(),
+        not_before_date: date_text(&validity.not_before),
+        not_after_date: date_text(&validity.not_after),
+    })
+}
+
+/// "Common name (Organization)", falling back to the full distinguished name.
+fn name_text(name: &X509Name) -> String {
+    let cn = name.iter_common_name().next().and_then(|a| a.as_str().ok());
+    let org = name
+        .iter_organization()
+        .next()
+        .and_then(|a| a.as_str().ok());
+    match (cn, org) {
+        (Some(c), Some(o)) if c != o => format!("{c} ({o})"),
+        (Some(c), _) => c.to_string(),
+        (None, Some(o)) => o.to_string(),
+        (None, None) => name.to_string(),
+    }
+}
+
+fn date_text(t: &ASN1Time) -> String {
+    let d = t.to_datetime();
+    format!("{:04}-{:02}-{:02}", d.year(), d.month() as u8, d.day())
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+// ------------------------------------------------------------------ findings
+
+fn analyze(probe: &Probe, label: &str, now: i64) -> Vec<Finding> {
+    let mut out = Vec::new();
+
+    if let Some(failure) = &probe.failure {
+        out.extend(failure_findings(failure, label));
+    }
+
+    let info = match probe.captured.chain.first() {
+        Some(der) => match parse_cert(der) {
+            Ok(info) => Some(info),
+            Err(reason) => {
+                out.push(Finding::new(
+                    NAME,
+                    Severity::Low,
+                    "The server certificate could not be read",
+                    format!("Sentinel received a certificate from {label} but could not read it ({reason}), so its dates and issuer were not checked."),
+                    format!("Look at it yourself with:\nopenssl s_client -connect {label} -showcerts"),
+                ));
+                None
+            }
+        },
+        None => None,
+    };
+
+    if let Some(Err(error)) = &probe.captured.verdict {
+        out.extend(verdict_findings(error, info.as_ref(), label));
+    }
+    if let Some(info) = &info {
+        out.extend(date_findings(info, now));
+    }
+
+    // The details are context for a problem; a healthy certificate stays quiet
+    // (the check simply shows as passed).
+    if let (Some(info), false) = (&info, out.is_empty()) {
+        out.push(details_finding(info, label));
+    }
+    out
+}
+
+fn failure_findings(failure: &Failure, label: &str) -> Vec<Finding> {
+    let finding = match failure {
+        Failure::Connect(reason) => Finding::new(
+            NAME,
+            Severity::Medium,
+            format!("Could not open a connection to {label}"),
+            format!(
+                "Sentinel could not reach the HTTPS port, so the certificate was not checked. \
+                 If this site should work over HTTPS, visitors cannot use it securely. ({reason})"
+            ),
+            format!(
+                "Make sure the server accepts HTTPS connections on that port and no firewall blocks it. \
+                 Test it with:\nopenssl s_client -connect {label}"
+            ),
+        ),
+        Failure::Timeout => Finding::new(
+            NAME,
+            Severity::Medium,
+            format!("TLS handshake with {label} timed out"),
+            "The server did not finish setting up the secure connection in time, \
+             so the certificate was not checked.",
+            "Check that the server answers on that port. If it is only slow, scan again with a longer limit:\n\
+             sentinel scan <url> --timeout 30",
+        ),
+        Failure::Handshake(reason) => Finding::new(
+            NAME,
+            Severity::High,
+            format!("TLS handshake with {label} failed"),
+            format!(
+                "Sentinel and the server could not agree on a secure connection ({reason}). \
+                 Common causes: the port speaks plain HTTP, or the server only supports old \
+                 TLS versions (1.0 or 1.1) that modern browsers refuse."
+            ),
+            "Enable TLS 1.2 and 1.3 on the server, for example in nginx:\nssl_protocols TLSv1.2 TLSv1.3;",
+        ),
+    };
+    vec![finding]
+}
+
+/// Turns the operating system's "not trusted" answer into a finding.
+fn verdict_findings(error: &RustlsError, info: Option<&CertInfo>, label: &str) -> Vec<Finding> {
+    use CertificateError as C;
+    let finding = match error {
+        // Dates are explained (with the exact date) by `date_findings`.
+        RustlsError::InvalidCertificate(
+            C::Expired | C::ExpiredContext { .. } | C::NotValidYet | C::NotValidYetContext { .. },
+        ) if info.is_some() => return vec![],
+
+        // A self-signed certificate is never trusted on its own. Depending on how it
+        // was made, the system says "unknown issuer" or something less readable
+        // (for example "CA used as end entity"), so any such answer ends up here.
+        RustlsError::InvalidCertificate(C::UnknownIssuer | C::Other(_))
+            if info.is_some_and(|i| i.self_signed) =>
+        {
+            Finding::new(
+                NAME,
+                Severity::High,
+                "Certificate is self-signed",
+                "The server signed its own certificate, so no trusted authority vouches for it. \
+                 Browsers show a full-page warning, and anyone on the network could swap in a fake certificate without being noticed.",
+                "Get a certificate from a trusted authority. A free option is Let's Encrypt:\n\
+                 certbot --nginx -d your-domain.com",
+            )
+        }
+
+        RustlsError::InvalidCertificate(C::UnknownIssuer) => Finding::new(
+            NAME,
+            Severity::High,
+            "Certificate was issued by an authority that is not trusted",
+            "Either the issuer is not in the trust store of common systems, or the server \
+             forgot to send the intermediate certificate, so the chain cannot be followed up to a trusted root. \
+             Browsers and apps may refuse the connection.",
+            "Serve the full chain (your certificate plus the intermediate ones). With Let's Encrypt, \
+             use fullchain.pem, not cert.pem:\nssl_certificate /etc/letsencrypt/live/your-domain.com/fullchain.pem;",
+        ),
+
+        RustlsError::InvalidCertificate(C::NotValidForName | C::NotValidForNameContext { .. }) => {
+            Finding::new(
+                NAME,
+                Severity::High,
+                format!("Certificate is not valid for the host name in {label}"),
+                "The certificate was issued for other names, so browsers show a warning \
+                 and cannot be sure they are talking to the right server.",
+                "Get a certificate that lists this exact host name (including www. if you use it), for example:\n\
+                 certbot --nginx -d your-domain.com -d www.your-domain.com",
+            )
+        }
+
+        RustlsError::InvalidCertificate(C::Revoked) => Finding::new(
+            NAME,
+            Severity::High,
+            "Certificate has been revoked",
+            "The authority that issued it has withdrawn it, usually because the private key may have leaked.",
+            "Replace it with a new certificate, and create a new private key for it.",
+        ),
+
+        other => Finding::new(
+            NAME,
+            Severity::High,
+            "Certificate is not trusted",
+            format!("The system's certificate check rejected it: {other}"),
+            format!("Look at the certificate chain with:\nopenssl s_client -connect {label} -showcerts"),
+        ),
+    };
+    vec![finding]
+}
+
+/// Expired, not valid yet, or running out soon.
+fn date_findings(c: &CertInfo, now: i64) -> Vec<Finding> {
+    if now > c.not_after {
+        return vec![Finding::new(
+            NAME,
+            Severity::High,
+            format!("Certificate has expired (on {})", c.not_after_date),
+            "Browsers show a full-page security warning, and many apps and API clients refuse to connect at all.",
+            "Renew the certificate now. With Let's Encrypt:\ncertbot renew\nthen reload the web server (nginx: nginx -s reload).",
+        )];
+    }
+    if now < c.not_before {
+        return vec![Finding::new(
+            NAME,
+            Severity::High,
+            format!("Certificate is not valid yet (starts on {})", c.not_before_date),
+            "Browsers reject a certificate until its start date. This also happens when the server's clock is wrong.",
+            "Check the server's clock (date -u) and that the right certificate is installed.",
+        )];
+    }
+
+    let days_left = (c.not_after - now).div_euclid(SECONDS_PER_DAY);
+    let severity = if days_left <= URGENT_DAYS {
+        Severity::High
+    } else if days_left <= WARN_DAYS {
+        Severity::Medium
+    } else {
+        return vec![];
+    };
+    let unit = if days_left == 1 { "day" } else { "days" };
+    vec![Finding::new(
+        NAME,
+        severity,
+        format!(
+            "Certificate expires in {days_left} {unit} (on {})",
+            c.not_after_date
+        ),
+        "If it is not renewed in time, visitors get a security warning and some apps stop working.",
+        "Renew it now, and check that automatic renewal really works. With Let's Encrypt:\ncertbot renew --dry-run",
+    )]
+}
+
+/// Who the certificate belongs to, who issued it, and for how long.
+fn details_finding(c: &CertInfo, label: &str) -> Finding {
+    let mut why = format!(
+        "Issued to: {}\nIssued by: {}\nValid:     {} to {}",
+        c.subject, c.issuer, c.not_before_date, c.not_after_date
+    );
+    if c.self_signed {
+        why.push_str("\nSelf-signed (the subject and the issuer are the same)");
+    }
+    Finding::new(
+        NAME,
+        Severity::Info,
+        format!("Certificate presented by {label}"),
+        why,
+        "For your information, nothing to fix here.",
+    )
+}
+
+// --------------------------------------------------------------------- tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rcgen::{date_time_ymd, CertificateParams, DnType, KeyPair};
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
+    use tokio_rustls::{
+        rustls::{
+            pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+            ServerConfig,
+        },
+        TlsAcceptor,
+    };
+
+    // ---- pure logic (no network) ----
+
+    const DAY: i64 = SECONDS_PER_DAY;
+    const NOW: i64 = 1_800_000_000;
+
+    fn cert_with(not_before: i64, not_after: i64) -> CertInfo {
+        CertInfo {
+            subject: "example.com".into(),
+            issuer: "Some CA".into(),
+            self_signed: false,
+            not_before,
+            not_after,
+            not_before_date: "2026-01-01".into(),
+            not_after_date: "2026-12-31".into(),
+        }
+    }
+
+    #[test]
+    fn healthy_certificate_has_no_date_findings() {
+        let c = cert_with(NOW - 10 * DAY, NOW + 90 * DAY);
+        assert!(date_findings(&c, NOW).is_empty());
+    }
+
+    #[test]
+    fn expiry_warnings_follow_the_thresholds() {
+        // A bit more than N whole days left counts as N days.
+        let finding = |days: i64| date_findings(&cert_with(NOW - DAY, NOW + days * DAY + 60), NOW);
+        assert!(finding(31).is_empty());
+        assert_eq!(finding(30)[0].severity, Severity::Medium);
+        assert_eq!(finding(8)[0].severity, Severity::Medium);
+        assert_eq!(finding(7)[0].severity, Severity::High);
+        assert_eq!(finding(0)[0].severity, Severity::High);
+        assert!(finding(1)[0].title.contains("1 day "));
+    }
+
+    #[test]
+    fn expired_certificate_is_high() {
+        let c = cert_with(NOW - 100 * DAY, NOW - DAY);
+        let f = date_findings(&c, NOW);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].severity, Severity::High);
+        assert!(f[0].title.contains("expired"));
+    }
+
+    #[test]
+    fn certificate_from_the_future_is_high() {
+        let c = cert_with(NOW + DAY, NOW + 90 * DAY);
+        let f = date_findings(&c, NOW);
+        assert_eq!(f[0].severity, Severity::High);
+        assert!(f[0].title.contains("not valid yet"));
+    }
+
+    #[test]
+    fn untrusted_verdict_on_a_self_signed_certificate_says_so() {
+        let mut c = cert_with(NOW - DAY, NOW + 90 * DAY);
+        c.self_signed = true;
+        let err = RustlsError::InvalidCertificate(CertificateError::UnknownIssuer);
+        let f = verdict_findings(&err, Some(&c), "a.test:443");
+        assert_eq!(f.len(), 1);
+        assert!(f[0].title.contains("self-signed"));
+        assert_eq!(f[0].severity, Severity::High);
+    }
+
+    #[test]
+    fn unreadable_verdict_on_a_self_signed_certificate_still_says_self_signed() {
+        let mut c = cert_with(NOW - DAY, NOW + 90 * DAY);
+        c.self_signed = true;
+        let other = CertificateError::Other(tokio_rustls::rustls::OtherError(Arc::new(std::fmt::Error)));
+        let f = verdict_findings(&RustlsError::InvalidCertificate(other), Some(&c), "a.test:443");
+        assert!(f[0].title.contains("self-signed"));
+    }
+
+    #[test]
+    fn expired_verdict_is_left_to_the_date_finding() {
+        let c = cert_with(NOW - 100 * DAY, NOW - DAY);
+        let err = RustlsError::InvalidCertificate(CertificateError::Expired);
+        assert!(verdict_findings(&err, Some(&c), "a.test:443").is_empty());
+        // Without a readable certificate there is no date finding, so the verdict must speak.
+        assert_eq!(verdict_findings(&err, None, "a.test:443").len(), 1);
+    }
+
+    #[test]
+    fn wrong_name_is_high() {
+        let err = RustlsError::InvalidCertificate(CertificateError::NotValidForName);
+        let f = verdict_findings(&err, None, "a.test:443");
+        assert_eq!(f[0].severity, Severity::High);
+        assert!(f[0].title.contains("host name"));
+    }
+
+    // ---- against a local TLS server (no internet needed) ----
+
+    fn settings() -> ScanSettings {
+        ScanSettings {
+            timeout: Duration::from_secs(3),
+            connect_timeout: Duration::from_secs(3),
+            max_redirects: 1,
+            min_request_interval: Duration::ZERO,
+        }
+    }
+
+    /// A TLS server on a free port with a self-signed certificate that is
+    /// valid for `valid_from..valid_to` (years).
+    async fn spawn_tls_server(valid_from: i32, valid_to: i32) -> u16 {
+        let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        params.distinguished_name.push(DnType::CommonName, "sentinel-test");
+        params.not_before = date_time_ymd(valid_from, 1, 1);
+        params.not_after = date_time_ymd(valid_to, 1, 1);
+        let key = KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der())),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let _ = acceptor.accept(socket).await;
+                });
+            }
+        });
+        port
+    }
+
+    async fn inspect_port(port: u16) -> Vec<Finding> {
+        let target = Target::parse(&format!("https://localhost:{port}")).unwrap();
+        TlsCheck::new(&settings()).inspect(&target).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn self_signed_certificate_is_reported_and_still_read() {
+        let port = spawn_tls_server(2020, 2099).await;
+        let findings = inspect_port(port).await;
+
+        let selfsigned = findings.iter().find(|f| f.title.contains("self-signed"));
+        assert!(selfsigned.is_some(), "got {findings:#?}");
+        assert_eq!(selfsigned.unwrap().severity, Severity::High);
+
+        // The certificate was read even though it is not trusted.
+        let details = findings
+            .iter()
+            .find(|f| f.severity == Severity::Info)
+            .expect("details finding");
+        assert!(details.why.contains("sentinel-test"), "got {}", details.why);
+        assert!(details.why.contains("2099-01-01"), "got {}", details.why);
+    }
+
+    #[tokio::test]
+    async fn expired_certificate_is_reported_with_its_date() {
+        let port = spawn_tls_server(2019, 2020).await;
+        let findings = inspect_port(port).await;
+        let expired = findings
+            .iter()
+            .find(|f| f.title.contains("expired"))
+            .unwrap_or_else(|| panic!("got {findings:#?}"));
+        assert_eq!(expired.severity, Severity::High);
+        assert!(expired.title.contains("2020-01-01"));
+    }
+
+    #[tokio::test]
+    async fn closed_port_is_a_finding_not_an_error() {
+        // Grab a free port, then close it so nothing is listening.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let findings = inspect_port(port).await;
+        assert_eq!(findings.len(), 1, "got {findings:#?}");
+        assert_eq!(findings[0].severity, Severity::Medium);
+        assert!(findings[0].title.contains("Could not open"));
+    }
+
+    #[tokio::test]
+    async fn server_that_does_not_speak_tls_fails_the_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        let findings = inspect_port(port).await;
+        assert_eq!(findings.len(), 1, "got {findings:#?}");
+        assert_eq!(findings[0].severity, Severity::High);
+        assert!(findings[0].title.contains("handshake"));
+    }
+
+    #[tokio::test]
+    async fn silent_server_causes_a_timeout_finding() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            // Accept and then say nothing.
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let target = Target::parse(&format!("https://localhost:{port}")).unwrap();
+        let quick = ScanSettings {
+            timeout: Duration::from_millis(300),
+            ..settings()
+        };
+        let findings = TlsCheck::new(&quick).inspect(&target).await.unwrap();
+        assert_eq!(findings.len(), 1, "got {findings:#?}");
+        assert!(findings[0].title.contains("timed out"));
+    }
+
+    #[test]
+    fn http_targets_are_checked_on_port_443() {
+        let e = Endpoint::from_target(&Target::parse("http://example.com:8080").unwrap()).unwrap();
+        assert_eq!(e.port, 443);
+        let e = Endpoint::from_target(&Target::parse("https://example.com:8443").unwrap()).unwrap();
+        assert_eq!(e.port, 8443);
+        let e = Endpoint::from_target(&Target::parse("https://example.com").unwrap()).unwrap();
+        assert_eq!(e.label, "example.com:443");
+    }
+}

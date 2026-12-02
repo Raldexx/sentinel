@@ -37,6 +37,13 @@ pub fn print(ctx: &ScanContext, results: &[CheckResult]) {
     }
     println!();
 
+    print_results(results);
+}
+
+/// Findings, the list of checks that ran, and the summary.
+/// Split from `print` so the CLI can show it without a page response
+/// (when only the TLS check could run).
+pub fn print_results(results: &[CheckResult]) {
     // Most serious first.
     let mut findings: Vec<&Finding> = results.iter().flat_map(|c| &c.findings).collect();
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));

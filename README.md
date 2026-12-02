@@ -5,7 +5,7 @@
 A modular Rust CLI that checks a website's basic security setup and tells you
 **what is wrong, why it matters, and how to fix it**.
 
-**Status:** v0.2.0 - HTTP scanner and security header checks.
+**Status:** v0.3.0 - HTTP scanner, security header checks and TLS certificate check.
 
 ## Usage
 
@@ -15,7 +15,7 @@ cargo run -- scan https://example.com --timeout 20
 cargo run -- --help
 ```
 
-What v0.2 checks:
+What v0.3 checks:
 
 | Check | What it looks at |
 |---|---|
@@ -27,6 +27,7 @@ What v0.2 checks:
 | `x-frame-options` | X-Frame-Options (or CSP `frame-ancestors`) |
 | `referrer-policy` | Referrer-Policy |
 | `permissions-policy` | Permissions-Policy |
+| `tls` | The server certificate: trusted? right host name? expired or expiring soon? |
 
 Every finding comes with a severity (HIGH, MEDIUM, LOW, INFO), the reason it
 matters, and a ready-to-copy fix.
@@ -36,7 +37,16 @@ Useful to know:
 - Redirects are followed only within the same site (`example.com` and
   `www.example.com` count as the same). A redirect to another host is reported
   but **not** followed, because you are only authorized to test the host you typed.
-- Sentinel waits 500 ms between requests.
+- The `tls` check opens its own connection to the host you typed (port 443 for
+  `http://` addresses, the address's own port for `https://`). It reads the
+  certificate even when it is not trusted (expired, self-signed, wrong name), so
+  the report can show who issued it and until when. Nothing is ever sent over
+  that connection.
+- A healthy certificate stays quiet (the check shows as passed). Details appear
+  next to a problem. Expiry warnings: MEDIUM at 30 days or fewer, HIGH at 7 days or fewer.
+- If the page itself cannot be loaded because of the connection (a broken
+  certificate does this), Sentinel still runs the TLS check on its own to show why.
+- Sentinel waits 500 ms between requests (and before the TLS connection).
 - Colors turn off automatically when output is piped or `NO_COLOR` is set.
 - For debug logs: `RUST_LOG=debug cargo run -- scan https://example.com`
 
