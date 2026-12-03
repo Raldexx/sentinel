@@ -1,14 +1,16 @@
 use owo_colors::{OwoColorize, Stream};
 
-use crate::core::{context::ScanContext, engine::CheckResult, finding::Severity};
+use crate::core::{
+    context::ScanContext,
+    engine::{CheckResult, Status},
+    finding::Severity,
+};
 use crate::reports::summary::{sorted_findings, Summary};
 
 const WHY_LABEL: &str = "  Why it matters: ";
 const FIX_LABEL: &str = "  How to fix:     ";
 
 pub fn print(ctx: &ScanContext, results: &[CheckResult]) {
-    let r = &ctx.response;
-
     println!(
         "{}",
         bold(&format!(
@@ -18,34 +20,43 @@ pub fn print(ctx: &ScanContext, results: &[CheckResult]) {
     );
     println!();
     println!("Target:    {}", ctx.target.url);
-    println!("Response:  HTTP {} from {}", r.status, r.final_url);
+    match &ctx.response {
+        Some(r) => {
+            println!("Response:  HTTP {} from {}", r.status, r.final_url);
 
-    if !r.redirects.is_empty() || r.stopped_redirect.is_some() {
-        println!("Redirects:");
-        for hop in &r.redirects {
-            println!("  {}  {} -> {}", hop.status, hop.from, hop.to);
+            if !r.redirects.is_empty() || r.stopped_redirect.is_some() {
+                println!("Redirects:");
+                for hop in &r.redirects {
+                    println!("  {}  {} -> {}", hop.status, hop.from, hop.to);
+                }
+                if let Some(next) = &r.stopped_redirect {
+                    println!(
+                        "  {}  {} -> {} (different host, not followed)",
+                        r.status, r.final_url, next
+                    );
+                }
+            }
         }
-        if let Some(next) = &r.stopped_redirect {
-            println!(
-                "  {}  {} -> {} (different host, not followed)",
-                r.status, r.final_url, next
-            );
-        }
+        None => println!("Response:  the page could not be loaded"),
     }
     println!();
 
     print_results(results);
 }
 
-/// Findings, the list of checks that ran, and the summary.
-/// Split from `print` so the CLI can show it without a page response
-/// (when only the TLS check could run).
-pub fn print_results(results: &[CheckResult]) {
+/// Findings, the list of checks, and the summary.
+fn print_results(results: &[CheckResult]) {
     // Most serious first.
     let findings = sorted_findings(results);
 
+    let all_ran = results.iter().all(|c| c.status == Status::Ran);
     if findings.is_empty() {
-        println!("{}", green("No findings. All checks passed."));
+        if all_ran {
+            println!("{}", green("No findings. All checks passed."));
+        } else {
+            println!("No findings in the checks that ran.");
+        }
+        println!();
     } else {
         println!("{}", bold(&format!("Findings ({}):", findings.len())));
         println!();
@@ -62,14 +73,21 @@ pub fn print_results(results: &[CheckResult]) {
         }
     }
 
-    println!("{}", bold("Checks run:"));
+    println!("{}", bold("Checks:"));
     for c in results {
-        if c.findings.is_empty() {
-            println!("  {}  {}", green("PASS"), c.check);
-        } else {
-            let n = c.findings.len();
-            let word = if n == 1 { "finding" } else { "findings" };
-            println!("  {}  {} ({n} {word})", red("FAIL"), c.check);
+        match &c.status {
+            Status::Ran if c.findings.is_empty() => println!("  {} {}", label("PASS", green), c.check),
+            Status::Ran => {
+                let n = c.findings.len();
+                let word = if n == 1 { "finding" } else { "findings" };
+                println!("  {} {} ({n} {word})", label("FAIL", red), c.check);
+            }
+            Status::Skipped(reason) => {
+                println!("  {} {} ({reason})", label("SKIP", dim), c.check)
+            }
+            Status::Failed(reason) => {
+                println!("  {} {} ({reason})", label("ERROR", red), c.check)
+            }
         }
     }
     println!();
@@ -102,6 +120,11 @@ fn severity_label(sev: Severity) -> String {
         Severity::Info => t.dimmed().to_string(),
     });
     out.to_string()
+}
+
+/// A status word, colored and padded to the same width so the check names line up.
+fn label(word: &str, color: fn(&str) -> String) -> String {
+    format!("{}{}", color(word), " ".repeat(5 - word.len()))
 }
 
 fn bold(s: &str) -> String {

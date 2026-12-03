@@ -5,7 +5,7 @@
 A modular Rust CLI that checks a website's basic security setup and tells you
 **what is wrong, why it matters, and how to fix it**.
 
-**Status:** v0.4.0 - HTTP scanner, security header checks, TLS certificate check and JSON reports.
+**Status:** v0.5.0 - HTTP scanner, security header checks, TLS certificate check, JSON reports and a modular check engine.
 
 ## Usage
 
@@ -13,10 +13,12 @@ A modular Rust CLI that checks a website's basic security setup and tells you
 cargo run -- scan https://example.com
 cargo run -- scan https://example.com --timeout 20
 cargo run -- scan https://example.com --output report.json
+cargo run -- scan https://example.com --only tls,hsts
+cargo run -- scan https://example.com --skip csp
 cargo run -- --help
 ```
 
-What v0.4 checks:
+What v0.5 checks:
 
 | Check | What it looks at |
 |---|---|
@@ -57,6 +59,18 @@ Useful to know:
   the scan is complete. A report is also written when the scan fails, so the
   reason is recorded.
 - Colors turn off automatically when output is piped or `NO_COLOR` is set.
+- `--only a,b` runs just those checks, `--skip a,b` runs everything except them
+  (not both together). Use the check names from the table above. An unknown name
+  is an error that lists the valid names, and nothing is sent to the target.
+- A check can end in one of three ways: it ran (PASS or FAIL), it was skipped
+  (SKIP, with the reason; for example the page could not be loaded, so checks that
+  read the page are skipped while the TLS check still runs), or it could not finish
+  (ERROR). One check failing never stops the others. If a check could not finish,
+  the scan is reported as incomplete and Sentinel exits with an error.
+- In the JSON report every entry in `checks` has a `status` (`ran`, `skipped` or
+  `failed`) and a `reason`. Skipped checks are not errors; failed checks are
+  listed in `errors`.
+- Want to write your own check? See [docs/adding-a-check.md](docs/adding-a-check.md).
 - For debug logs: `RUST_LOG=debug cargo run -- scan https://example.com`
 
 ## Ethics

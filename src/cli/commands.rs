@@ -1,13 +1,13 @@
 use std::{path::PathBuf, time::SystemTime};
 
-use tracing::{debug, info};
+use tracing::info;
 
 use crate::checks;
 use crate::cli::{Cli, Commands};
 use crate::config::settings::ScanSettings;
 use crate::core::{
-    context::{HttpResponse, ScanContext},
-    engine::{CheckResult, Engine},
+    context::ScanContext,
+    engine::{Engine, Status},
     error::SentinelError,
     target::Target,
 };
@@ -20,7 +20,9 @@ pub async fn run(cli: Cli) -> Result<(), SentinelError> {
             url,
             timeout,
             output,
-        } => scan(url, timeout, output).await,
+            only,
+            skip,
+        } => scan(url, timeout, output, &only, &skip).await,
     }
 }
 
@@ -28,95 +30,90 @@ async fn scan(
     url: String,
     timeout_secs: u64,
     output: Option<PathBuf>,
+    only: &[String],
+    skip: &[String],
 ) -> Result<(), SentinelError> {
     let target = Target::parse(&url)?;
+
+    // Check the --only / --skip names before touching the target,
+    // so a typo is reported at once and no request is sent.
+    let settings = ScanSettings::default().with_timeout_secs(timeout_secs);
+    let selected = checks::select(checks::registry(&settings), only, skip)?;
+
     info!(target = %target.url, "scan starting");
     let started_at = SystemTime::now();
 
     // Printed to stderr so it never ends up inside piped or saved reports.
     eprintln!("Only scan systems you own or have explicit permission to test.");
 
-    let settings = ScanSettings::default().with_timeout_secs(timeout_secs);
-    let mut client = HttpClient::new(settings.clone())?;
-    let response = match client.fetch(&target).await {
-        Ok(response) => response,
-        Err(e) => {
-            // A broken certificate stops the page from loading, and that is
-            // when the certificate details matter most. So when the
-            // connection failed, still run the TLS check on its own.
-            let results = if matches!(e, SentinelError::ConnectionFailed { .. }) {
-                tls_only(&target, &settings).await
-            } else {
-                Vec::new()
-            };
-            save_report_after_failure(&output, &target, started_at, None, &results, &e);
-            return Err(e);
-        }
+    let mut client = HttpClient::new(settings)?;
+    let (response, load_error) = match client.fetch(&target).await {
+        Ok(response) => (Some(response), None),
+        Err(e) => (None, Some(e)),
     };
 
+    // A broken certificate stops the page from loading, and that is when the
+    // certificate details matter most. So when the connection failed, the scan
+    // goes on without the page: checks that need it are skipped, the TLS check
+    // still runs. For other load errors (a timeout, for example) nothing more
+    // is tried, since the host is not answering.
+    let go_on_without_page = matches!(load_error, Some(SentinelError::ConnectionFailed { .. }));
     let ctx = ScanContext { target, response };
-    let engine = Engine::new(checks::default_checks(&settings));
-    let results = match engine.run(&ctx).await {
-        Ok(results) => results,
-        Err(e) => {
-            save_report_after_failure(
-                &output,
+    let results = if load_error.is_none() || go_on_without_page {
+        Engine::new(selected).run(&ctx).await
+    } else {
+        Vec::new()
+    };
+
+    if !results.is_empty() {
+        terminal::print(&ctx, &results);
+    }
+
+    let failed_checks: Vec<&str> = results
+        .iter()
+        .filter(|r| matches!(r.status, Status::Failed(_)))
+        .map(|r| r.check)
+        .collect();
+
+    // The report records the scan error (if any); failed checks are added from `results`.
+    let report_problem = match &output {
+        Some(path) => {
+            let report = json::Report::new(
                 &ctx.target,
                 started_at,
-                Some(&ctx.response),
-                &[],
-                &e,
+                ctx.response.as_ref(),
+                &results,
+                load_error.as_ref(),
             );
-            return Err(e);
+            let written = json::write(path, &report);
+            if written.is_ok() {
+                eprintln!("Report saved to {}", path.display());
+            }
+            written.err()
         }
+        None => None,
     };
 
-    terminal::print(&ctx, &results);
-
-    if let Some(path) = output {
-        let report = json::Report::new(&ctx.target, started_at, Some(&ctx.response), &results, None);
-        json::write(&path, &report)?;
-        eprintln!("Report saved to {}", path.display());
+    if let Some(e) = load_error {
+        report_problem_note(report_problem);
+        return Err(e);
     }
-    Ok(())
-}
-
-/// Runs just the TLS check, prints what it found, and returns it
-/// (empty if it found nothing).
-async fn tls_only(target: &Target, settings: &ScanSettings) -> Vec<CheckResult> {
-    let check = checks::tls::TlsCheck::new(settings);
-    match check.inspect(target).await {
-        Ok(findings) if !findings.is_empty() => {
-            eprintln!("The page could not be loaded. Running the TLS check on its own to look for the cause.");
-            let results = vec![CheckResult {
-                check: "tls",
-                findings,
-            }];
-            terminal::print_results(&results);
-            results
-        }
-        Ok(_) => Vec::new(),
-        Err(e) => {
-            debug!(error = %e, "TLS check could not run");
-            Vec::new()
-        }
+    if !failed_checks.is_empty() {
+        report_problem_note(report_problem);
+        return Err(SentinelError::ScanIncomplete {
+            checks: failed_checks.join(", "),
+        });
+    }
+    match report_problem {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }
 
-/// When the scan failed, the report (if one was asked for) records why.
-/// A problem while saving it must not hide the original error, so it is only printed.
-fn save_report_after_failure(
-    output: &Option<PathBuf>,
-    target: &Target,
-    started_at: SystemTime,
-    response: Option<&HttpResponse>,
-    results: &[CheckResult],
-    error: &SentinelError,
-) {
-    let Some(path) = output else { return };
-    let report = json::Report::new(target, started_at, response, results, Some(error));
-    match json::write(path, &report) {
-        Ok(()) => eprintln!("Report saved to {}", path.display()),
-        Err(e) => eprintln!("Error: {e}"),
+/// A problem while saving the report must not hide a scan error that is
+/// already being reported, so it is only printed.
+fn report_problem_note(problem: Option<SentinelError>) {
+    if let Some(e) = problem {
+        eprintln!("Error: {e}");
     }
 }

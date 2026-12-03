@@ -22,7 +22,7 @@ impl Check for HttpsRedirect {
     }
 
     async fn run(&self, ctx: &ScanContext) -> Result<Vec<Finding>, SentinelError> {
-        Ok(analyze_redirects(&ctx.target, &ctx.response))
+        Ok(analyze_redirects(&ctx.target, ctx.page()?))
     }
 }
 
@@ -36,7 +36,7 @@ impl Check for HttpStatus {
     }
 
     async fn run(&self, ctx: &ScanContext) -> Result<Vec<Finding>, SentinelError> {
-        Ok(analyze_status(&ctx.response))
+        Ok(analyze_status(ctx.page()?))
     }
 }
 

@@ -29,4 +29,16 @@ pub enum SentinelError {
 
     #[error("could not write the report to {path}: {reason}")]
     ReportFailed { path: String, reason: String },
+
+    #[error("unknown check '{name}'. Available checks: {available}")]
+    UnknownCheck { name: String, available: String },
+
+    #[error("no checks left to run (--only / --skip removed all of them)")]
+    NoChecksSelected,
+
+    #[error("this check needs the page, but it could not be loaded")]
+    PageNotLoaded,
+
+    #[error("the scan is incomplete, these checks could not run: {checks}")]
+    ScanIncomplete { checks: String },
 }

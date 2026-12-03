@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use url::Url;
 
-use crate::core::target::Target;
+use crate::core::{error::SentinelError, target::Target};
 
 /// One step in a redirect chain.
 #[derive(Debug, Clone)]
@@ -40,5 +40,14 @@ impl HttpResponse {
 #[derive(Debug, Clone)]
 pub struct ScanContext {
     pub target: Target,
-    pub response: HttpResponse,
+    /// `None` when the page could not be loaded (for example because of a broken
+    /// certificate). Checks that need the page are skipped then, see `Check::needs`.
+    pub response: Option<HttpResponse>,
+}
+
+impl ScanContext {
+    /// The page response, for checks that declared `Needs::Page`.
+    pub fn page(&self) -> Result<&HttpResponse, SentinelError> {
+        self.response.as_ref().ok_or(SentinelError::PageNotLoaded)
+    }
 }

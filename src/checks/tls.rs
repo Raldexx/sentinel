@@ -41,7 +41,7 @@ use x509_parser::prelude::*;
 use crate::{
     config::settings::ScanSettings,
     core::{
-        check::Check,
+        check::{Check, Needs},
         context::ScanContext,
         error::SentinelError,
         finding::{Finding, Severity},
@@ -74,10 +74,8 @@ impl TlsCheck {
         }
     }
 
-    /// Runs the whole check against a target. Public so the CLI can also run
-    /// it alone when the page itself could not be loaded (often because of
-    /// the certificate).
-    pub async fn inspect(&self, target: &Target) -> Result<Vec<Finding>, SentinelError> {
+    /// Runs the whole check against a target.
+    async fn inspect(&self, target: &Target) -> Result<Vec<Finding>, SentinelError> {
         let endpoint = Endpoint::from_target(target)?;
         // This is one more connection to the host, so the same polite pause applies.
         sleep(self.pause_before_connect).await;
@@ -127,6 +125,12 @@ impl TlsCheck {
 impl Check for TlsCheck {
     fn name(&self) -> &'static str {
         NAME
+    }
+
+    // It makes its own connection, so it still works when the page could not be
+    // loaded. That is exactly when a broken certificate is the likely reason.
+    fn needs(&self) -> Needs {
+        Needs::Nothing
     }
 
     async fn run(&self, ctx: &ScanContext) -> Result<Vec<Finding>, SentinelError> {

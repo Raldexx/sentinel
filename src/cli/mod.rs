@@ -26,5 +26,13 @@ pub enum Commands {
         /// Also save the result as a JSON report in this file (an existing file is replaced)
         #[arg(long, value_name = "FILE")]
         output: Option<PathBuf>,
+
+        /// Run only these checks (comma separated), e.g. --only tls,hsts
+        #[arg(long, value_delimiter = ',', value_name = "CHECKS", conflicts_with = "skip")]
+        only: Vec<String>,
+
+        /// Run every check except these (comma separated), e.g. --skip csp
+        #[arg(long, value_delimiter = ',', value_name = "CHECKS")]
+        skip: Vec<String>,
     },
 }

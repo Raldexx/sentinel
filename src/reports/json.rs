@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::core::{
     context::HttpResponse,
-    engine::CheckResult,
+    engine::{CheckResult, Status},
     error::SentinelError,
     finding::Finding,
     target::Target,
@@ -20,6 +20,8 @@ use crate::reports::summary::{sorted_findings, Summary};
 /// - `findings`: security problems found on the target.
 /// - `errors`: things that went wrong with the scan itself (page could not be
 ///   loaded, a check could not run). If `errors` is empty the scan is complete.
+///   Checks that were only skipped (by `--skip` rules or because the page was
+///   missing) are not errors; they show up in `checks` with their reason.
 #[derive(Debug, Serialize)]
 pub struct Report {
     sentinel_version: &'static str,
@@ -53,11 +55,17 @@ struct RedirectInfo {
 #[derive(Debug, Serialize)]
 struct CheckInfo {
     name: &'static str,
+    /// "ran", "skipped" or "failed".
+    status: &'static str,
     findings: usize,
+    /// Why it was skipped or failed; `null` if it ran.
+    reason: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 struct ErrorInfo {
+    /// The check that failed, or `null` for an error of the scan itself.
+    check: Option<&'static str>,
     message: String,
 }
 
@@ -91,17 +99,34 @@ impl Report {
             summary: Summary::from_findings(&findings),
             checks: results
                 .iter()
-                .map(|c| CheckInfo {
-                    name: c.check,
-                    findings: c.findings.len(),
+                .map(|c| {
+                    let (status, reason) = match &c.status {
+                        Status::Ran => ("ran", None),
+                        Status::Skipped(r) => ("skipped", Some(r.clone())),
+                        Status::Failed(r) => ("failed", Some(r.clone())),
+                    };
+                    CheckInfo {
+                        name: c.check,
+                        status,
+                        findings: c.findings.len(),
+                        reason,
+                    }
                 })
                 .collect(),
             findings: findings.into_iter().cloned().collect(),
             errors: error
                 .map(|e| ErrorInfo {
+                    check: None,
                     message: e.to_string(),
                 })
                 .into_iter()
+                .chain(results.iter().filter_map(|c| match &c.status {
+                    Status::Failed(reason) => Some(ErrorInfo {
+                        check: Some(c.check),
+                        message: reason.clone(),
+                    }),
+                    _ => None,
+                }))
                 .collect(),
         }
     }
@@ -177,18 +202,15 @@ mod tests {
 
     fn results() -> Vec<CheckResult> {
         vec![
-            CheckResult {
-                check: "hsts",
-                findings: vec![Finding::new("hsts", Severity::Low, "low one", "why", "fix")],
-            },
-            CheckResult {
-                check: "tls",
-                findings: vec![Finding::new("tls", Severity::High, "high one", "why", "fix")],
-            },
-            CheckResult {
-                check: "csp",
-                findings: vec![],
-            },
+            CheckResult::ran(
+                "hsts",
+                vec![Finding::new("hsts", Severity::Low, "low one", "why", "fix")],
+            ),
+            CheckResult::ran(
+                "tls",
+                vec![Finding::new("tls", Severity::High, "high one", "why", "fix")],
+            ),
+            CheckResult::ran("csp", vec![]),
         ]
     }
 
@@ -229,7 +251,30 @@ mod tests {
         let checks = v["checks"].as_array().unwrap();
         assert_eq!(checks.len(), 3);
         assert_eq!(checks[2]["name"], "csp");
+        assert_eq!(checks[2]["status"], "ran");
         assert_eq!(checks[2]["findings"], 0);
+        assert!(checks[2]["reason"].is_null());
+    }
+
+    #[test]
+    fn skipped_and_failed_checks_are_listed_with_their_reason() {
+        let target = Target::parse("https://example.com").unwrap();
+        let results = vec![
+            CheckResult::skipped("hsts", "the page could not be loaded"),
+            CheckResult::failed("tls", "could not start"),
+            CheckResult::ran("csp", vec![]),
+        ];
+        let v = json_of(&Report::new(&target, at(0), None, &results, None));
+
+        assert_eq!(v["checks"][0]["status"], "skipped");
+        assert_eq!(v["checks"][0]["reason"], "the page could not be loaded");
+        assert_eq!(v["checks"][1]["status"], "failed");
+
+        // Only the failed check is an error; the skipped one is not.
+        let errors = v["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["check"], "tls");
+        assert_eq!(errors[0]["message"], "could not start");
     }
 
     #[test]
@@ -244,6 +289,7 @@ mod tests {
 
         assert!(v["response"].is_null());
         assert_eq!(v["summary"]["total"], 0);
+        assert!(v["errors"][0]["check"].is_null());
         assert_eq!(v["errors"][0]["message"], error.to_string());
     }
 

@@ -3,7 +3,7 @@
 > **Tagline:** Know Your Security.  
 > **Language:** Rust  
 > **Project Type:** Modular Security Toolkit / CLI  
-> **Current Version:** v0.4.0  
+> **Current Version:** v0.5.0  
 > **Status:** In Development  
 > **License:** MIT
 
@@ -269,6 +269,16 @@ Amaç: Baştan var olan modül yapısını kullanıcıya açmak ve olgunlaştır
 - Kontrol bağımlılıklarını yönetme (örn. TLS kontrolü HTTPS gerektirir).
 - Yeni kontrol eklemeyi kolaylaştırma ve bunu `docs/` içinde anlatma.
 
+**Uygulama notları (v0.5.0):**
+
+- Kayıt: `checks::registry()` tüm kontrolleri bilir, yeni kontrol için tek satır eklenir. `checks::select()` `--only` ve `--skip` ile seçim yapar. Bilinmeyen isim, geçerli isimleri listeleyen bir hatadır ve hedefe istek atılmadan önce yakalanır.
+- `--only` ve `--skip` birlikte kullanılamaz. Virgülle ayrılır, büyük/küçük harf fark etmez, çalışma sırası her zaman kayıt sırasıdır. Her kontrol elenirse hata verir. Grup desteği yok, yalnızca tek tek isimler.
+- Her kontrolün sonucu ayrı tutulur: `Ran`, `Skipped(neden)`, `Failed(neden)`. Hata veren kontrol artık taramayı durdurmaz, diğerleri çalışır. Hata verenler olursa tarama "eksik" sayılır ve program hata koduyla çıkar. Atlanan kontrol PASS ya da FAIL sayılmaz, raporda SKIP olarak görünür.
+- Bağımlılık: `Check::needs()` ya `Needs::Page` (varsayılan) ya `Needs::Nothing` döner. Sayfa yüklenemediyse (`ScanContext.response` boştur) sayfa isteyen kontroller atlanır. TLS kontrolü `Nothing` olduğu için çalışır. Eski `tls_only` özel yolu kalktı. Sayfa yalnızca bağlantı hatasında (bozuk sertifika gibi) yüklenemediyse tarama sayfasız devam eder; zaman aşımı gibi hatalarda başka bir şey denenmez.
+- Planda "TLS HTTPS gerektirir" örneği vardı, ama TLS kontrolü `http://` hedeflerinde de 443'ü dener. Bu yüzden "HTTPS gerekli" gibi bir şart eklenmedi; sadece "sayfa gerekli / gerekmez" ayrımı var.
+- JSON: `checks` girdilerinde `status` ve `reason`, `errors` girdilerinde `check` alanı eklendi.
+- Rehber: `docs/adding-a-check.md`. İçindeki örnek kod derlenip testleri çalıştırılarak doğrulandı.
+
 **Release Goal:** Yeni güvenlik kontrolleri ana motoru değiştirmeden eklenebilmeli. (Bu zaten v0.1'den beri hedeflenen yapıdır; burada sadece cilalanır.)
 
 ## Phase 6 — Testing & Optimization
@@ -357,7 +367,7 @@ v1.0 sonrasına bırakılan özellikler:
 |v0.2.0|HTTP Scanner + Security Headers (ilk kullanılabilir sürüm)|Done|
 |v0.3.0|TLS Analysis|Done|
 |v0.4.0|Reporting (JSON)|Done|
-|v0.5.0|Modular Engine|Not Started|
+|v0.5.0|Modular Engine|Done|
 |v0.6.0|Testing & Optimization|Not Started|
 |v1.0.0|Stable Release|Not Started|
 

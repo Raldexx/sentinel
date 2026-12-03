@@ -1,6 +1,21 @@
 use tracing::debug;
 
-use crate::core::{check::Check, context::ScanContext, error::SentinelError, finding::Finding};
+use crate::core::{
+    check::{Check, Needs},
+    context::ScanContext,
+    finding::Finding,
+};
+
+/// What happened to one check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// It ran. Its findings (possibly none) are in `CheckResult::findings`.
+    Ran,
+    /// It was not run, with the reason (for example the page could not be loaded).
+    Skipped(String),
+    /// It tried to run but could not finish, with the reason.
+    Failed(String),
+}
 
 /// What one check reported. A check with no findings still shows up here,
 /// so the report can say which checks ran and passed.
@@ -8,6 +23,33 @@ use crate::core::{check::Check, context::ScanContext, error::SentinelError, find
 pub struct CheckResult {
     pub check: &'static str,
     pub findings: Vec<Finding>,
+    pub status: Status,
+}
+
+impl CheckResult {
+    pub fn ran(check: &'static str, findings: Vec<Finding>) -> Self {
+        Self {
+            check,
+            findings,
+            status: Status::Ran,
+        }
+    }
+
+    pub fn skipped(check: &'static str, reason: impl Into<String>) -> Self {
+        Self {
+            check,
+            findings: Vec::new(),
+            status: Status::Skipped(reason.into()),
+        }
+    }
+
+    pub fn failed(check: &'static str, reason: impl Into<String>) -> Self {
+        Self {
+            check,
+            findings: Vec::new(),
+            status: Status::Failed(reason.into()),
+        }
+    }
 }
 
 /// Runs the checks one by one and collects their results.
@@ -20,25 +62,33 @@ impl Engine {
         Self { checks }
     }
 
-    pub async fn run(&self, ctx: &ScanContext) -> Result<Vec<CheckResult>, SentinelError> {
+    /// One result per check, in order. A check that cannot run does not stop the
+    /// others: it is recorded as skipped or failed, and the report shows it.
+    pub async fn run(&self, ctx: &ScanContext) -> Vec<CheckResult> {
         let mut results = Vec::new();
         for check in &self.checks {
-            debug!(check = check.name(), "running check");
-            // Errors are never swallowed: `?` passes them up.
-            let findings = check.run(ctx).await?;
-            results.push(CheckResult {
-                check: check.name(),
-                findings,
+            let name = check.name();
+            if check.needs() == Needs::Page && ctx.response.is_none() {
+                debug!(check = name, "skipped: page not loaded");
+                results.push(CheckResult::skipped(name, "the page could not be loaded"));
+                continue;
+            }
+            debug!(check = name, "running check");
+            results.push(match check.run(ctx).await {
+                Ok(findings) => CheckResult::ran(name, findings),
+                Err(e) => CheckResult::failed(name, e.to_string()),
             });
         }
-        Ok(results)
+        results
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{context::HttpResponse, finding::Severity, target::Target};
+    use crate::core::{
+        context::HttpResponse, error::SentinelError, finding::Severity, target::Target,
+    };
     use async_trait::async_trait;
     use std::collections::HashMap;
 
@@ -50,6 +100,21 @@ mod tests {
         }
         async fn run(&self, _: &ScanContext) -> Result<Vec<Finding>, SentinelError> {
             Ok(vec![Finding::new("always", Severity::Low, "t", "w", "f")])
+        }
+    }
+
+    /// Works without the page, like the TLS check.
+    struct Standalone;
+    #[async_trait]
+    impl Check for Standalone {
+        fn name(&self) -> &'static str {
+            "standalone"
+        }
+        fn needs(&self) -> Needs {
+            Needs::Nothing
+        }
+        async fn run(&self, _: &ScanContext) -> Result<Vec<Finding>, SentinelError> {
+            Ok(vec![Finding::new("standalone", Severity::Low, "t", "w", "f")])
         }
     }
 
@@ -81,13 +146,13 @@ mod tests {
     fn ctx() -> ScanContext {
         let target = Target::parse("https://example.com").unwrap();
         ScanContext {
-            response: HttpResponse {
+            response: Some(HttpResponse {
                 final_url: target.url.clone(),
                 status: 200,
                 headers: HashMap::new(),
                 redirects: vec![],
                 stopped_redirect: None,
-            },
+            }),
             target,
         }
     }
@@ -95,15 +160,31 @@ mod tests {
     #[tokio::test]
     async fn keeps_a_result_for_every_check_even_without_findings() {
         let e = Engine::new(vec![Box::new(Always), Box::new(Quiet)]);
-        let results = e.run(&ctx()).await.unwrap();
+        let results = e.run(&ctx()).await;
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].findings.len(), 1);
         assert!(results[1].findings.is_empty());
     }
 
     #[tokio::test]
-    async fn failing_check_is_not_swallowed() {
-        let e = Engine::new(vec![Box::new(Always), Box::new(Broken)]);
-        assert!(e.run(&ctx()).await.is_err());
+    async fn failing_check_is_recorded_and_the_others_still_run() {
+        let e = Engine::new(vec![Box::new(Broken), Box::new(Always)]);
+        let results = e.run(&ctx()).await;
+        assert_eq!(results.len(), 2);
+        assert!(matches!(&results[0].status, Status::Failed(r) if r.contains("test")));
+        assert_eq!(results[1].status, Status::Ran);
+        assert_eq!(results[1].findings.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_a_page_only_checks_that_need_it_are_skipped() {
+        let mut c = ctx();
+        c.response = None;
+        let e = Engine::new(vec![Box::new(Always), Box::new(Standalone)]);
+        let results = e.run(&c).await;
+        assert!(matches!(&results[0].status, Status::Skipped(_)));
+        assert!(results[0].findings.is_empty());
+        assert_eq!(results[1].status, Status::Ran);
+        assert_eq!(results[1].findings.len(), 1);
     }
 }

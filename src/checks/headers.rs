@@ -21,7 +21,7 @@ impl Check for HeaderCheck {
     }
 
     async fn run(&self, ctx: &ScanContext) -> Result<Vec<Finding>, SentinelError> {
-        Ok((self.analyze)(&ctx.response))
+        Ok((self.analyze)(ctx.page()?))
     }
 }
 

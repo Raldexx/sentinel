@@ -44,14 +44,8 @@ mod tests {
     #[test]
     fn counts_each_severity() {
         let results = vec![
-            CheckResult {
-                check: "a",
-                findings: vec![finding(Severity::Low), finding(Severity::High)],
-            },
-            CheckResult {
-                check: "b",
-                findings: vec![finding(Severity::High), finding(Severity::Info)],
-            },
+            CheckResult::ran("a", vec![finding(Severity::Low), finding(Severity::High)]),
+            CheckResult::ran("b", vec![finding(Severity::High), finding(Severity::Info)]),
         ];
         let all = sorted_findings(&results);
         assert_eq!(
