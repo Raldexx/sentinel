@@ -114,7 +114,13 @@ mod tests {
             Needs::Nothing
         }
         async fn run(&self, _: &ScanContext) -> Result<Vec<Finding>, SentinelError> {
-            Ok(vec![Finding::new("standalone", Severity::Low, "t", "w", "f")])
+            Ok(vec![Finding::new(
+                "standalone",
+                Severity::Low,
+                "t",
+                "w",
+                "f",
+            )])
         }
     }
 

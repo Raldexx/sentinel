@@ -3,7 +3,7 @@
 > **Tagline:** Know Your Security.  
 > **Language:** Rust  
 > **Project Type:** Modular Security Toolkit / CLI  
-> **Current Version:** v0.5.0  
+> **Current Version:** v0.6.0  
 > **Status:** In Development  
 > **License:** MIT
 
@@ -296,6 +296,18 @@ Amaç: Stabilite ve performans.
 - Kod kalitesi kontrolleri.
 - Clippy ve Rustfmt.
 
+**Uygulama notları (v0.6.0):**
+
+- Unit testler: her kontrol (`https-redirect`, `http-status`, 6 başlık kontrolü, `tls`) ayrı test edilir; motor, kayıt/seçim, rapor, ayarlar ve renk kuralları için de testler var. Toplam 55 unit test.
+- Integration testler (`tests/cli.rs`, 19 test): gerçek `sentinel` programı, kendi makinedeki sahte bir web sunucusuna karşı çalıştırılır; internet gerekmez. Kapsam: temiz site, eksik başlıklar, yönlendirmeler (başka host, aynı host, döngü), 500 ms bekleme, zaman aşımı, kapalı port, çözülemeyen host, hatalı hedef ve bayraklar, `--only`/`--skip`, JSON raporu (başarılı ve başarısız tarama), yazılamayan rapor yolu, `--help`.
+- Testlerin gerçekten bir şey yakaladığı, koda bilerek hata sokularak doğrulandı: bekleme süresi sıfırlanınca ve gövde indirilmeye başlanınca ilgili testler kırmızıya döndü.
+- Zaman aşımı: ilk bayt gelmeyen sunucu `--timeout` süresinde bırakılır. Başlıkları gönderip gövdeyi hiç göndermeyen sunucuda tarama beklemez.
+- Bellek: ölçüldü (Linux, release). Tarama en fazla yaklaşık 6,5 MB kullanıyor; 500 MB'lık bir gövde sunulsa bile aynı. Sebep: yalnızca yanıt başlıkları okunuyor, gövde hiç indirilmiyor. Bunu bir integration test de korur.
+- Bağımlılıklar: hepsinin kullanıldığı kontrol edildi. `owo-colors`'ın `supports-colors` özelliği kaldırıldı (iki ayrı renk-algılama kütüphanesi getiriyordu); renk kuralı (`NO_COLOR`, `FORCE_COLOR`, `TERM=dumb`, terminal mi) artık `reports/terminal.rs` içinde ve testli. Ağaçtaki paket sayısı 179'dan 175'e indi. `tracing-subscriber`'ın varsayılan özellikleri bilerek bırakıldı: `tracing-log` kaldırılırsa `RUST_LOG=debug` ile rustls günlükleri kaybolur, kazanç ise ihmal edilebilir.
+- Release profili: `lto = "thin"`, `codegen-units = 1`, `strip = true`. Program 9,4 MB'tan 6,8 MB'a indi. Derleme süresi yaklaşık 4 dakika (çoğu `aws-lc-sys`'ten).
+- Kod kalitesi: `cargo fmt --check` ve `cargo clippy --all-targets -- -D warnings` temiz. `.github/workflows/ci.yml` bunları ve testleri her push ve pull request'te çalıştırır.
+- Not: `src/checks/demo.rs` v0.1'den kalma, hiçbir yerden çağrılmıyor; dokunulmadı.
+
 **Release Goal:** Stabil ve güvenilir bir sürüm adayı.
 
 ## Phase 7 — Stable Release
@@ -368,7 +380,7 @@ v1.0 sonrasına bırakılan özellikler:
 |v0.3.0|TLS Analysis|Done|
 |v0.4.0|Reporting (JSON)|Done|
 |v0.5.0|Modular Engine|Done|
-|v0.6.0|Testing & Optimization|Not Started|
+|v0.6.0|Testing & Optimization|Done|
 |v1.0.0|Stable Release|Not Started|
 
 ---

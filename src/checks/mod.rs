@@ -50,7 +50,10 @@ pub fn select(
 
     let selected: Vec<Box<dyn Check>> = all
         .into_iter()
-        .filter(|c| (only.is_empty() || only.iter().any(|n| n == c.name())) && !skip.iter().any(|n| n == c.name()))
+        .filter(|c| {
+            (only.is_empty() || only.iter().any(|n| n == c.name()))
+                && !skip.iter().any(|n| n == c.name())
+        })
         .collect();
 
     if selected.is_empty() {
@@ -77,7 +80,11 @@ mod tests {
     }
 
     fn fakes() -> Vec<Box<dyn Check>> {
-        vec![Box::new(Fake("a")), Box::new(Fake("b")), Box::new(Fake("c"))]
+        vec![
+            Box::new(Fake("a")),
+            Box::new(Fake("b")),
+            Box::new(Fake("c")),
+        ]
     }
 
     fn names(checks: &[Box<dyn Check>]) -> Vec<&'static str> {
@@ -124,7 +131,9 @@ mod tests {
 
     #[test]
     fn removing_every_check_is_an_error() {
-        let err = select(fakes(), &[], &strings(&["a", "b", "c"])).err().unwrap();
+        let err = select(fakes(), &[], &strings(&["a", "b", "c"]))
+            .err()
+            .unwrap();
         assert!(matches!(err, SentinelError::NoChecksSelected));
     }
 
@@ -135,7 +144,11 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), names.len(), "duplicate check name in {names:?}");
+        assert_eq!(
+            sorted.len(),
+            names.len(),
+            "duplicate check name in {names:?}"
+        );
         for expected in ["https-redirect", "http-status", "hsts", "csp", "tls"] {
             assert!(names.contains(&expected), "missing {expected} in {names:?}");
         }

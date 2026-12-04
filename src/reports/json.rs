@@ -168,7 +168,11 @@ fn rfc3339_utc(secs: i64) -> String {
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_index = (5 * day_of_year + 2) / 153; // 0 = March
     let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
     let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
 
     format!(
@@ -208,7 +212,13 @@ mod tests {
             ),
             CheckResult::ran(
                 "tls",
-                vec![Finding::new("tls", Severity::High, "high one", "why", "fix")],
+                vec![Finding::new(
+                    "tls",
+                    Severity::High,
+                    "high one",
+                    "why",
+                    "fix",
+                )],
             ),
             CheckResult::ran("csp", vec![]),
         ]
@@ -229,7 +239,13 @@ mod tests {
     #[test]
     fn complete_scan_has_everything_and_no_errors() {
         let target = Target::parse("https://example.com").unwrap();
-        let report = Report::new(&target, at(1_800_000_000), Some(&response()), &results(), None);
+        let report = Report::new(
+            &target,
+            at(1_800_000_000),
+            Some(&response()),
+            &results(),
+            None,
+        );
         let v = json_of(&report);
 
         assert_eq!(v["sentinel_version"], env!("CARGO_PKG_VERSION"));
@@ -305,8 +321,13 @@ mod tests {
         assert_eq!(saved["target"], "https://example.com/");
         let _ = fs::remove_file(&path);
 
-        let bad = std::env::temp_dir().join("sentinel-no-such-dir").join("r.json");
+        let bad = std::env::temp_dir()
+            .join("sentinel-no-such-dir")
+            .join("r.json");
         let err = write(&bad, &report).unwrap_err();
-        assert!(matches!(err, SentinelError::ReportFailed { .. }), "got {err:?}");
+        assert!(
+            matches!(err, SentinelError::ReportFailed { .. }),
+            "got {err:?}"
+        );
     }
 }

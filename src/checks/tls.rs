@@ -608,8 +608,13 @@ mod tests {
     fn unreadable_verdict_on_a_self_signed_certificate_still_says_self_signed() {
         let mut c = cert_with(NOW - DAY, NOW + 90 * DAY);
         c.self_signed = true;
-        let other = CertificateError::Other(tokio_rustls::rustls::OtherError(Arc::new(std::fmt::Error)));
-        let f = verdict_findings(&RustlsError::InvalidCertificate(other), Some(&c), "a.test:443");
+        let other =
+            CertificateError::Other(tokio_rustls::rustls::OtherError(Arc::new(std::fmt::Error)));
+        let f = verdict_findings(
+            &RustlsError::InvalidCertificate(other),
+            Some(&c),
+            "a.test:443",
+        );
         assert!(f[0].title.contains("self-signed"));
     }
 
@@ -645,7 +650,9 @@ mod tests {
     /// valid for `valid_from..valid_to` (years).
     async fn spawn_tls_server(valid_from: i32, valid_to: i32) -> u16 {
         let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
-        params.distinguished_name.push(DnType::CommonName, "sentinel-test");
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "sentinel-test");
         params.not_before = date_time_ymd(valid_from, 1, 1);
         params.not_after = date_time_ymd(valid_to, 1, 1);
         let key = KeyPair::generate().unwrap();

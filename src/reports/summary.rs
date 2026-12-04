@@ -1,6 +1,9 @@
 use serde::Serialize;
 
-use crate::core::{engine::CheckResult, finding::{Finding, Severity}};
+use crate::core::{
+    engine::CheckResult,
+    finding::{Finding, Severity},
+};
 
 /// How many findings there are of each severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -50,7 +53,13 @@ mod tests {
         let all = sorted_findings(&results);
         assert_eq!(
             Summary::from_findings(&all),
-            Summary { high: 2, medium: 0, low: 1, info: 1, total: 4 }
+            Summary {
+                high: 2,
+                medium: 0,
+                low: 1,
+                info: 1,
+                total: 4
+            }
         );
         // Most serious first.
         assert_eq!(all[0].severity, Severity::High);

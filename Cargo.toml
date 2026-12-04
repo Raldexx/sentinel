@@ -1,6 +1,6 @@
 [package]
 name = "sentinel"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Know Your Security. A modular Rust security toolkit."
 license = "MIT"
@@ -16,11 +16,16 @@ tokio = { version = "1", features = ["rt", "macros", "time", "net"] } # async ru
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }  # HTTP client
 url = "2"                                            # URL parsing and validation
 async-trait = "0.1"                                  # async fn in `dyn Check` (the TLS check needs it)
-owo-colors = { version = "4", features = ["supports-colors"] }       # colors, respects NO_COLOR / non-terminals
+owo-colors = "4"                                     # colors (when to use them is decided in reports/terminal.rs)
 
 tokio-rustls = "0.26"                                # TLS handshake, gives access to the server certificate
 x509-parser = "0.18"                                 # reads certificate fields (issuer, subject, dates)
 rustls-platform-verifier = "0.7"                     # same trust check reqwest uses (OS certificate store)
+
+[profile.release]
+lto = "thin"                                         # smaller and faster program
+codegen-units = 1
+strip = true                                         # no debug symbols in the released binary
 
 [target.'cfg(windows)'.dependencies]
 enable-ansi-support = "0.3"                          # makes colors work in older Windows consoles

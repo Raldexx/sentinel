@@ -5,7 +5,7 @@
 A modular Rust CLI that checks a website's basic security setup and tells you
 **what is wrong, why it matters, and how to fix it**.
 
-**Status:** v0.5.0 - HTTP scanner, security header checks, TLS certificate check, JSON reports and a modular check engine.
+**Status:** v0.6.0 - HTTP scanner, security header checks, TLS certificate check, JSON reports, a modular check engine and a full test suite.
 
 ## Usage
 
@@ -18,7 +18,7 @@ cargo run -- scan https://example.com --skip csp
 cargo run -- --help
 ```
 
-What v0.5 checks:
+What v0.6 checks:
 
 | Check | What it looks at |
 |---|---|
@@ -81,10 +81,23 @@ Do not scan systems without authorization.
 ## Development
 
 ```bash
-cargo test
-cargo clippy --all-targets
-cargo fmt
+cargo test                                   # unit tests and integration tests
+cargo clippy --all-targets -- -D warnings    # lints, warnings count as errors
+cargo fmt                                    # formatting (CI checks it with --check)
+cargo build --release                        # the small, optimized program
 ```
+
+Two kinds of tests:
+
+- **Unit tests** sit next to the code they test (`#[cfg(test)]` at the bottom of each
+  file). Every check is tested on its own, without a network.
+- **Integration tests** (`tests/cli.rs`) run the real `sentinel` program against a
+  small fake web server on your own machine, so they never touch the internet. They
+  cover redirects, timeouts, closed ports, bad input, `--only` / `--skip` and the
+  JSON report.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs formatting, lints and tests on
+every push and pull request.
 
 The roadmap is in `docs/Sentinel.md`.
 
