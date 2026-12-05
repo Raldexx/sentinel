@@ -132,7 +132,7 @@ impl HttpClient {
         } else if e.is_connect() {
             SentinelError::ConnectionFailed {
                 url,
-                reason: error_chain(&e),
+                reason: root_cause(&e),
             }
         } else {
             SentinelError::RequestFailed {
@@ -153,6 +153,17 @@ fn error_chain(e: &dyn std::error::Error) -> String {
         source = cause.source();
     }
     text
+}
+
+/// Only the deepest cause, for example "invalid peer certificate: UnknownIssuer".
+/// The layers above it ("error sending request for url ...: client error (Connect)")
+/// only repeat the address and add nothing a reader can act on.
+fn root_cause(e: &dyn std::error::Error) -> String {
+    let mut deepest = e;
+    while let Some(cause) = deepest.source() {
+        deepest = cause;
+    }
+    deepest.to_string()
 }
 
 /// Lower-case names; repeated headers are joined with ", ".
@@ -217,6 +228,38 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    /// An error with a cause, like the layered errors reqwest produces.
+    #[derive(Debug)]
+    struct Layer(&'static str, Option<Box<dyn std::error::Error>>);
+    impl std::fmt::Display for Layer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+    impl std::error::Error for Layer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref()
+        }
+    }
+
+    #[test]
+    fn connection_errors_show_only_the_deepest_cause() {
+        let inner = Layer("invalid peer certificate: UnknownIssuer", None);
+        let middle = Layer("client error (Connect)", Some(Box::new(inner)));
+        let outer = Layer(
+            "error sending request for url (https://a.test/)",
+            Some(Box::new(middle)),
+        );
+        assert_eq!(
+            root_cause(&outer),
+            "invalid peer certificate: UnknownIssuer"
+        );
+        // The full chain is still available where it is wanted.
+        assert!(error_chain(&outer).contains("client error (Connect)"));
+        // An error without a cause is shown as it is.
+        assert_eq!(root_cause(&Layer("plain", None)), "plain");
+    }
 
     /// Starts a tiny local server on a free port.
     /// `respond(request_number, port)` returns the raw HTTP answer,
@@ -352,7 +395,14 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let mut client = HttpClient::new(fast_settings()).unwrap();
+        // Windows takes about 2 seconds to report a refused connection (it retries
+        // first), so this test needs a timeout well above that.
+        let patient = ScanSettings {
+            timeout: Duration::from_secs(10),
+            connect_timeout: Duration::from_secs(10),
+            ..fast_settings()
+        };
+        let mut client = HttpClient::new(patient).unwrap();
         let err = client.fetch(&target(port, "/")).await.unwrap_err();
         assert!(
             matches!(err, SentinelError::ConnectionFailed { .. }),

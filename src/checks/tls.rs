@@ -344,18 +344,20 @@ fn analyze(probe: &Probe, label: &str, now: i64) -> Vec<Finding> {
         None => None,
     };
 
+    // Findings about the certificate itself. The certificate's details (who it was
+    // issued to and by, and its dates) are added once, to the first of them.
+    let mut cert_findings = Vec::new();
     if let Some(Err(error)) = &probe.captured.verdict {
-        out.extend(verdict_findings(error, info.as_ref(), label));
+        cert_findings.extend(verdict_findings(error, info.as_ref(), label));
     }
     if let Some(info) = &info {
-        out.extend(date_findings(info, now));
+        cert_findings.extend(date_findings(info, now));
     }
-
-    // The details are context for a problem; a healthy certificate stays quiet
-    // (the check simply shows as passed).
-    if let (Some(info), false) = (&info, out.is_empty()) {
-        out.push(details_finding(info, label));
+    if let (Some(info), Some(first)) = (&info, cert_findings.first_mut()) {
+        first.why.push('\n');
+        first.why.push_str(&certificate_line(info));
     }
+    out.extend(cert_findings);
     out
 }
 
@@ -509,20 +511,15 @@ fn date_findings(c: &CertInfo, now: i64) -> Vec<Finding> {
 }
 
 /// Who the certificate belongs to, who issued it, and for how long.
-fn details_finding(c: &CertInfo, label: &str) -> Finding {
-    let mut why = format!(
-        "Issued to: {}\nIssued by: {}\nValid:     {} to {}",
-        c.subject, c.issuer, c.not_before_date, c.not_after_date
-    );
-    if c.self_signed {
-        why.push_str("\nSelf-signed (the subject and the issuer are the same)");
-    }
-    Finding::new(
-        NAME,
-        Severity::Info,
-        format!("Certificate presented by {label}"),
-        why,
-        "For your information, nothing to fix here.",
+fn certificate_line(c: &CertInfo) -> String {
+    let who = if c.self_signed {
+        format!("{} (self-signed)", c.subject)
+    } else {
+        format!("{}, issued by {}", c.subject, c.issuer)
+    };
+    format!(
+        "Certificate: {who}, valid {} to {}.",
+        c.not_before_date, c.not_after_date
     )
 }
 
@@ -619,6 +616,20 @@ mod tests {
     }
 
     #[test]
+    fn certificate_line_names_subject_issuer_and_dates() {
+        let mut c = cert_with(NOW - DAY, NOW + 90 * DAY);
+        assert_eq!(
+            certificate_line(&c),
+            "Certificate: example.com, issued by Some CA, valid 2026-01-01 to 2026-12-31."
+        );
+        c.self_signed = true;
+        assert_eq!(
+            certificate_line(&c),
+            "Certificate: example.com (self-signed), valid 2026-01-01 to 2026-12-31."
+        );
+    }
+
+    #[test]
     fn expired_verdict_is_left_to_the_date_finding() {
         let c = cert_with(NOW - 100 * DAY, NOW - DAY);
         let err = RustlsError::InvalidCertificate(CertificateError::Expired);
@@ -637,10 +648,12 @@ mod tests {
 
     // ---- against a local TLS server (no internet needed) ----
 
+    // A generous timeout on purpose: Windows needs about 2 seconds to report a
+    // refused connection, and "localhost" can mean two addresses (::1 and 127.0.0.1).
     fn settings() -> ScanSettings {
         ScanSettings {
-            timeout: Duration::from_secs(3),
-            connect_timeout: Duration::from_secs(3),
+            timeout: Duration::from_secs(10),
+            connect_timeout: Duration::from_secs(10),
             max_redirects: 1,
             min_request_interval: Duration::ZERO,
         }
@@ -687,7 +700,11 @@ mod tests {
     }
 
     async fn inspect_port(port: u16) -> Vec<Finding> {
-        let target = Target::parse(&format!("https://localhost:{port}")).unwrap();
+        inspect_url(&format!("https://localhost:{port}")).await
+    }
+
+    async fn inspect_url(url: &str) -> Vec<Finding> {
+        let target = Target::parse(url).unwrap();
         TlsCheck::new(&settings()).inspect(&target).await.unwrap()
     }
 
@@ -696,17 +713,25 @@ mod tests {
         let port = spawn_tls_server(2020, 2099).await;
         let findings = inspect_port(port).await;
 
-        let selfsigned = findings.iter().find(|f| f.title.contains("self-signed"));
-        assert!(selfsigned.is_some(), "got {findings:#?}");
-        assert_eq!(selfsigned.unwrap().severity, Severity::High);
-
-        // The certificate was read even though it is not trusted.
-        let details = findings
+        let selfsigned = findings
             .iter()
-            .find(|f| f.severity == Severity::Info)
-            .expect("details finding");
-        assert!(details.why.contains("sentinel-test"), "got {}", details.why);
-        assert!(details.why.contains("2099-01-01"), "got {}", details.why);
+            .find(|f| f.title.contains("self-signed"))
+            .unwrap_or_else(|| panic!("got {findings:#?}"));
+        assert_eq!(selfsigned.severity, Severity::High);
+
+        // The certificate was read even though it is not trusted, and its details
+        // are part of the finding (not a separate "nothing to fix" finding).
+        assert!(
+            selfsigned.why.contains("sentinel-test"),
+            "got {}",
+            selfsigned.why
+        );
+        assert!(
+            selfsigned.why.contains("2099-01-01"),
+            "got {}",
+            selfsigned.why
+        );
+        assert!(findings.iter().all(|f| f.severity != Severity::Info));
     }
 
     #[tokio::test]
@@ -719,6 +744,12 @@ mod tests {
             .unwrap_or_else(|| panic!("got {findings:#?}"));
         assert_eq!(expired.severity, Severity::High);
         assert!(expired.title.contains("2020-01-01"));
+        // The certificate details appear once, not on every finding.
+        let with_details = findings
+            .iter()
+            .filter(|f| f.why.contains("Certificate: "))
+            .count();
+        assert_eq!(with_details, 1, "got {findings:#?}");
     }
 
     #[tokio::test]
@@ -730,7 +761,8 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let findings = inspect_port(port).await;
+        // The explicit IP address (not "localhost") means exactly one connection attempt.
+        let findings = inspect_url(&format!("https://127.0.0.1:{port}")).await;
         assert_eq!(findings.len(), 1, "got {findings:#?}");
         assert_eq!(findings[0].severity, Severity::Medium);
         assert!(findings[0].title.contains("Could not open"));

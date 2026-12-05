@@ -3,7 +3,7 @@
 > **Tagline:** Know Your Security.  
 > **Language:** Rust  
 > **Project Type:** Modular Security Toolkit / CLI  
-> **Current Version:** v0.6.0  
+> **Current Version:** v0.6.1  
 > **Status:** In Development  
 > **License:** MIT
 
@@ -225,7 +225,7 @@ Amaç: TLS yapılandırması hakkında anlaşılır bilgiler sunmak.
 **Uygulama notları (v0.3.0):**
 
 - Tek bağlantı yeterli: doğrulayıcı sertifikayı reddetmez ama işletim sisteminin kararını not eder. Böylece süresi dolmuş, kendi imzalı veya yanlış isimli sertifikanın da içi okunur.
-- Sertifika sağlıklıysa kontrol sessiz geçer (PASS). Veren, konu ve tarihler bir sorun varsa yanında INFO olarak gösterilir.
+- Sertifika sağlıklıysa kontrol sessiz geçer (PASS). Bir sorun varsa, ilk sertifika bulgusunun açıklamasına kime verildiği, kimin verdiği ve tarihler de eklenir (v0.6.1: eskiden ayrı bir INFO bulgusuydu).
 - Süre uyarısı: 30 gün veya daha az kala MEDIUM, 7 gün veya daha az kala HIGH. Süresi dolmuşsa veya henüz başlamamışsa HIGH.
 - Bağlantı kurulamazsa veya el sıkışma başarısız olursa bu hata değil `Finding` olarak döner, böylece tarama yarıda kesilmez.
 - Sayfa sertifika yüzünden hiç yüklenemezse (`reqwest` reddeder), CLI TLS kontrolünü tek başına çalıştırıp nedeni gösterir.
@@ -307,6 +307,14 @@ Amaç: Stabilite ve performans.
 - Release profili: `lto = "thin"`, `codegen-units = 1`, `strip = true`. Program 9,4 MB'tan 6,8 MB'a indi. Derleme süresi yaklaşık 4 dakika (çoğu `aws-lc-sys`'ten).
 - Kod kalitesi: `cargo fmt --check` ve `cargo clippy --all-targets -- -D warnings` temiz. `.github/workflows/ci.yml` bunları ve testleri her push ve pull request'te çalıştırır.
 - Not: `src/checks/demo.rs` v0.1'den kalma, hiçbir yerden çağrılmıyor; dokunulmadı.
+
+**Gerçek siteler üzerinde deneme ve v0.6.1 düzeltmeleri:**
+
+Sürüm gerçek sitelerde denendi (`self-signed.badssl.com`, `wrong.host.badssl.com`, kendi siteleri). Sonuçlar doğruydu, ama üç şey düzeltildi:
+
+- `https-redirect`, `https://` adresinde yalnızca verilen adresin yönlendirme zincirine bakıyordu; bu yüzden PASS, `http://` adresinin https'e yönlendiğini kanıtlamıyordu. Artık `https://` hedeflerinde aynı host'un düz `http://` adresi de denenir (yol ve sorgu atılır, yalnızca varsayılan port). Port 80 kapalıysa host yalnızca HTTPS konuşuyordur ve bu bir bulgu değildir. Bu, "kontroller istek atmaz" kuralının TLS'ten sonraki ikinci istisnasıdır; istek 500 ms bekleme kuralına uyar.
+- Sertifika bilgisi ayrı bir INFO bulgusu olarak "nothing to fix here" diyerek görünüyordu ve kontrolü gereksiz yere FAIL gösteriyordu. Artık bilgi ilk sertifika bulgusunun içinde.
+- Bağlantı hatası mesajı kısaltıldı: yalnızca en derindeki neden gösterilir (örneğin `invalid peer certificate: UnknownIssuer`). Adres zaten mesajın başında yazıyor.
 
 **Release Goal:** Stabil ve güvenilir bir sürüm adayı.
 

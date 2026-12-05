@@ -5,7 +5,7 @@
 A modular Rust CLI that checks a website's basic security setup and tells you
 **what is wrong, why it matters, and how to fix it**.
 
-**Status:** v0.6.0 - HTTP scanner, security header checks, TLS certificate check, JSON reports, a modular check engine and a full test suite.
+**Status:** v0.6.1 - HTTP scanner, security header checks, TLS certificate check, JSON reports, a modular check engine and a full test suite.
 
 ## Usage
 
@@ -18,11 +18,11 @@ cargo run -- scan https://example.com --skip csp
 cargo run -- --help
 ```
 
-What v0.6 checks:
+What v0.6.1 checks:
 
 | Check | What it looks at |
 |---|---|
-| `https-redirect` | Does plain HTTP lead to HTTPS? Does HTTPS ever fall back to HTTP? |
+| `https-redirect` | Does plain HTTP lead to HTTPS? Does HTTPS ever fall back to HTTP? For an `https://` address, the plain `http://` address of the same host is tried too. |
 | `http-status` | Did the server answer with an error? |
 | `hsts` | Strict-Transport-Security |
 | `csp` | Content-Security-Policy |
@@ -45,8 +45,13 @@ Useful to know:
   certificate even when it is not trusted (expired, self-signed, wrong name), so
   the report can show who issued it and until when. Nothing is ever sent over
   that connection.
-- A healthy certificate stays quiet (the check shows as passed). Details appear
-  next to a problem. Expiry warnings: MEDIUM at 30 days or fewer, HIGH at 7 days or fewer.
+- A healthy certificate stays quiet (the check shows as passed). When there is a
+  problem with the certificate, the first finding also says who the certificate was
+  issued to and by, and its dates. Expiry warnings: MEDIUM at 30 days or fewer,
+  HIGH at 7 days or fewer.
+- For an `https://` address, `https-redirect` also requests `http://` + the same
+  host (path and query dropped, default port only). If nothing answers on plain
+  HTTP, the host is HTTPS-only and that is not a finding.
 - If the page itself cannot be loaded because of the connection (a broken
   certificate does this), Sentinel still runs the TLS check on its own to show why.
 - Sentinel waits 500 ms between requests (and before the TLS connection).

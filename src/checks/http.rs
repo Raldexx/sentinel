@@ -1,5 +1,9 @@
 use async_trait::async_trait;
+use tokio::time::sleep;
+use tracing::debug;
+use url::Url;
 
+use crate::config::settings::ScanSettings;
 use crate::core::{
     check::Check,
     context::{HttpResponse, ScanContext},
@@ -7,13 +11,52 @@ use crate::core::{
     finding::{Finding, Severity},
     target::Target,
 };
+use crate::http::client::HttpClient;
 
-pub fn all() -> Vec<Box<dyn Check>> {
-    vec![Box::new(HttpsRedirect), Box::new(HttpStatus)]
+pub fn all(settings: &ScanSettings) -> Vec<Box<dyn Check>> {
+    vec![Box::new(HttpsRedirect::new(settings)), Box::new(HttpStatus)]
 }
 
 /// Does plain HTTP lead to HTTPS, and does HTTPS ever fall back to HTTP?
-pub struct HttpsRedirect;
+///
+/// When the target is an `https://` address, the plain `http://` address of the
+/// same host is tried as well, because that is where visitors who type the bare
+/// domain end up. (For an `http://` target the scan itself already is that test.)
+pub struct HttpsRedirect {
+    settings: ScanSettings,
+}
+
+impl HttpsRedirect {
+    pub fn new(settings: &ScanSettings) -> Self {
+        Self {
+            settings: settings.clone(),
+        }
+    }
+
+    /// Requests the plain-HTTP address and judges where it leads.
+    /// If nothing answers there (port 80 closed), the host only speaks HTTPS: nothing to report.
+    async fn probe_plain_http(&self, url: &Url) -> Vec<Finding> {
+        // One more request to the host, so the same polite pause applies.
+        sleep(self.settings.min_request_interval).await;
+        let Ok(target) = Target::parse(url.as_str()) else {
+            return Vec::new();
+        };
+        let mut client = match HttpClient::new(self.settings.clone()) {
+            Ok(client) => client,
+            Err(e) => {
+                debug!(error = %e, "could not prepare the plain-HTTP probe");
+                return Vec::new();
+            }
+        };
+        match client.fetch(&target).await {
+            Ok(response) => analyze_redirects(&target, &response),
+            Err(e) => {
+                debug!(error = %e, "plain HTTP not reachable, treated as HTTPS-only");
+                Vec::new()
+            }
+        }
+    }
+}
 
 #[async_trait]
 impl Check for HttpsRedirect {
@@ -22,8 +65,27 @@ impl Check for HttpsRedirect {
     }
 
     async fn run(&self, ctx: &ScanContext) -> Result<Vec<Finding>, SentinelError> {
-        Ok(analyze_redirects(&ctx.target, ctx.page()?))
+        let mut findings = analyze_redirects(&ctx.target, ctx.page()?);
+        if let Some(url) = plain_http_url(&ctx.target) {
+            findings.extend(self.probe_plain_http(&url).await);
+        }
+        Ok(findings)
     }
+}
+
+/// `https://example.com/any/path?x=1` -> `http://example.com/`.
+/// Only for the default HTTPS port: with a custom port (https://host:8443) there
+/// is no way to know which plain-HTTP port belongs to it.
+fn plain_http_url(target: &Target) -> Option<Url> {
+    let mut url = target.url.clone();
+    if url.scheme() != "https" || url.port().is_some() {
+        return None;
+    }
+    url.set_scheme("http").ok()?;
+    url.set_path("/");
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
 }
 
 /// Did the server answer with an error?
@@ -177,6 +239,88 @@ mod tests {
         let f = analyze_redirects(&target, &r);
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].severity, Severity::Info);
+    }
+
+    #[test]
+    fn plain_http_address_is_built_from_the_host_only() {
+        let t = |s: &str| Target::parse(s).unwrap();
+        assert_eq!(
+            plain_http_url(&t("https://example.com/a/b?token=1#x"))
+                .unwrap()
+                .as_str(),
+            "http://example.com/"
+        );
+        // Not for http targets (the scan already is that request) or custom ports.
+        assert!(plain_http_url(&t("http://example.com")).is_none());
+        assert!(plain_http_url(&t("https://example.com:8443")).is_none());
+    }
+
+    /// A tiny web server that answers every request with `reply`.
+    async fn serve(reply: &'static str) -> Url {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        u(&format!("http://127.0.0.1:{port}/"))
+    }
+
+    fn check() -> HttpsRedirect {
+        HttpsRedirect::new(&ScanSettings {
+            // Generous: Windows needs about 2 seconds to report a refused connection.
+            timeout: std::time::Duration::from_secs(10),
+            connect_timeout: std::time::Duration::from_secs(10),
+            max_redirects: 3,
+            min_request_interval: std::time::Duration::ZERO,
+        })
+    }
+
+    #[tokio::test]
+    async fn plain_http_that_serves_the_site_is_high() {
+        let url = serve("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        let findings = check().probe_plain_http(&url).await;
+        assert_eq!(findings.len(), 1, "got {findings:#?}");
+        assert_eq!(findings[0].severity, Severity::High);
+        assert!(findings[0].title.contains("Plain HTTP is not redirected"));
+    }
+
+    #[tokio::test]
+    async fn plain_http_that_redirects_to_https_is_fine() {
+        let url = serve(
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: https://other.invalid/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let findings = check().probe_plain_http(&url).await;
+        assert!(
+            findings.iter().all(|f| f.severity != Severity::High),
+            "got {findings:#?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_plain_http_port_means_https_only_and_is_not_a_finding() {
+        use tokio::net::TcpListener;
+        let port = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let findings = check()
+            .probe_plain_http(&u(&format!("http://127.0.0.1:{port}/")))
+            .await;
+        assert!(findings.is_empty(), "got {findings:#?}");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::core::{check::Check, error::SentinelError};
 /// To add a new check: write it, then add one line here. See `docs/adding-a-check.md`.
 pub fn registry(settings: &ScanSettings) -> Vec<Box<dyn Check>> {
     let mut checks: Vec<Box<dyn Check>> = Vec::new();
-    checks.extend(http::all());
+    checks.extend(http::all(settings));
     checks.extend(headers::all());
     checks.extend(tls::all(settings));
     checks

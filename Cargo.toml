@@ -1,6 +1,6 @@
 [package]
 name = "sentinel"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "Know Your Security. A modular Rust security toolkit."
 license = "MIT"
