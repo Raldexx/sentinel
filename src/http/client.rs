@@ -120,7 +120,8 @@ impl HttpClient {
     fn map_error(&self, url: &Url, e: reqwest::Error) -> SentinelError {
         let url = url.to_string();
         if e.is_timeout() {
-            let limit = if e.is_connect() {
+            let connecting = e.is_connect();
+            let limit = if connecting {
                 self.settings.connect_timeout
             } else {
                 self.settings.timeout
@@ -128,6 +129,7 @@ impl HttpClient {
             SentinelError::Timeout {
                 url,
                 seconds: limit.as_secs(),
+                connecting,
             }
         } else if e.is_connect() {
             SentinelError::ConnectionFailed {

@@ -1,16 +1,22 @@
-//! TLS check (v0.3).
+//! TLS check.
 //!
 //! `reqwest` hides the certificate, so this check makes its own connection to
-//! the host the user typed. One connection does everything:
+//! the host the user typed. It works in two separate steps, so that a slow step
+//! can never hide what the other one found:
 //!
-//! 1. We connect with a verifier that never refuses a certificate. It still
-//!    asks the operating system's trust store (the same one `reqwest` uses)
-//!    whether the certificate is trustworthy, and writes the answer down.
-//! 2. Because nothing is refused, we can read the certificate even when it is
-//!    expired, self-signed or issued for another name. That is exactly when
-//!    the details are most useful.
-//! 3. The certificate is read with `x509-parser`; the answer from step 1 and
-//!    the dates inside the certificate become findings.
+//! 1. **Reading.** We connect with a verifier that accepts any certificate and
+//!    never asks the operating system anything. The handshake always finishes
+//!    quickly, and we get the certificate chain even when it is expired,
+//!    self-signed or issued for another name. That is exactly when the details
+//!    are most useful.
+//! 2. **Judging.** The chain is then given to the operating system's trust store
+//!    (the same check `reqwest` uses) on a helper thread with its own time limit.
+//!    On some systems this check can be slow (for example while it looks up
+//!    revocation information online). If it is too slow, we say so, and the
+//!    findings that need no system help (dates, expiry) are still reported.
+//!
+//! The certificate is read with `x509-parser`; the dates inside it and the
+//! system's answer become findings.
 
 use std::{
     net::IpAddr,
@@ -22,12 +28,16 @@ use async_trait::async_trait;
 use rustls_platform_verifier::Verifier;
 use tokio::{
     net::TcpStream,
+    sync::oneshot,
     time::{sleep, timeout},
 };
 use tokio_rustls::{
     rustls::{
         client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-        crypto::aws_lc_rs,
+        crypto::{
+            aws_lc_rs, verify_tls12_signature, verify_tls13_signature, CryptoProvider,
+            WebPkiSupportedAlgorithms,
+        },
         pki_types::{CertificateDer, ServerName, UnixTime},
         CertificateError, ClientConfig, DigitallySignedStruct, Error as RustlsError,
         SignatureScheme,
@@ -63,6 +73,8 @@ pub fn all(settings: &ScanSettings) -> Vec<Box<dyn Check>> {
 /// Connects over TLS, reads the server certificate and judges it.
 pub struct TlsCheck {
     timeout: Duration,
+    /// How long the operating system may take to judge the certificate.
+    trust_timeout: Duration,
     pause_before_connect: Duration,
 }
 
@@ -70,6 +82,7 @@ impl TlsCheck {
     pub fn new(settings: &ScanSettings) -> Self {
         Self {
             timeout: settings.timeout,
+            trust_timeout: settings.connect_timeout,
             pause_before_connect: settings.min_request_interval,
         }
     }
@@ -84,16 +97,15 @@ impl TlsCheck {
     }
 
     async fn probe(&self, endpoint: &Endpoint) -> Result<Probe, SentinelError> {
-        let state = Arc::new(Mutex::new(Captured::default()));
+        let chain = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
         let provider = Arc::new(aws_lc_rs::default_provider());
-        let inner = Verifier::new(provider.clone()).map_err(|e| check_failed(e.to_string()))?;
-        let config = ClientConfig::builder_with_provider(provider)
+        let config = ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|e| check_failed(e.to_string()))?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(CaptureVerifier {
-                inner,
-                state: state.clone(),
+            .with_custom_certificate_verifier(Arc::new(CaptureChain {
+                algorithms: provider.signature_verification_algorithms,
+                chain: chain.clone(),
             }))
             .with_no_client_auth();
         let connector = TlsConnector::from(Arc::new(config));
@@ -116,9 +128,62 @@ impl TlsCheck {
             Ok(Err(f)) => Some(f),
             Err(_) => Some(Failure::Timeout),
         };
-        let captured = std::mem::take(&mut *state.lock().unwrap_or_else(|e| e.into_inner()));
-        Ok(Probe { captured, failure })
+        let chain = std::mem::take(&mut *chain.lock().unwrap_or_else(|e| e.into_inner()));
+        let trust = if chain.is_empty() {
+            None
+        } else {
+            Some(self.judge(&chain, endpoint, provider).await)
+        };
+        Ok(Probe {
+            chain,
+            failure,
+            trust,
+        })
     }
+
+    /// Step 2: asks the operating system whether the chain is trusted, with a time limit.
+    async fn judge(
+        &self,
+        chain: &[Vec<u8>],
+        endpoint: &Endpoint,
+        provider: Arc<CryptoProvider>,
+    ) -> Trust {
+        let chain = chain.to_vec();
+        let name = endpoint.server_name.clone();
+        let answer = run_with_deadline(self.trust_timeout, move || {
+            let verifier = Verifier::new(provider)?;
+            let end_entity = CertificateDer::from(chain[0].clone());
+            let intermediates: Vec<CertificateDer<'static>> = chain[1..]
+                .iter()
+                .map(|der| CertificateDer::from(der.clone()))
+                .collect();
+            verifier
+                .verify_server_cert(&end_entity, &intermediates, &name, &[], UnixTime::now())
+                .map(|_| ())
+        })
+        .await;
+        match answer {
+            Some(verdict) => Trust::Verdict(verdict),
+            None => Trust::TimedOut(self.trust_timeout),
+        }
+    }
+}
+
+/// Runs `work` on its own thread and waits at most `limit` for the result.
+/// `None` means it was not finished in time.
+///
+/// A plain thread is used on purpose (not `spawn_blocking`): a blocking call cannot
+/// be cancelled, and the runtime would wait for it when the program ends. A plain
+/// thread simply stops when the program exits.
+async fn run_with_deadline<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    timeout(limit, receiver).await.ok()?.ok()
 }
 
 #[async_trait]
@@ -185,15 +250,6 @@ impl Endpoint {
     }
 }
 
-/// What we learned during the handshake.
-#[derive(Debug, Default)]
-struct Captured {
-    /// The certificates the server sent, DER encoded, server certificate first.
-    chain: Vec<Vec<u8>>,
-    /// The operating system's verdict on that chain. `None` if we never got that far.
-    verdict: Option<Result<(), RustlsError>>,
-}
-
 #[derive(Debug)]
 enum Failure {
     Connect(String),
@@ -201,50 +257,59 @@ enum Failure {
     Handshake(String),
 }
 
+/// The operating system's answer about the certificate chain.
+#[derive(Debug)]
+enum Trust {
+    Verdict(Result<(), RustlsError>),
+    /// No answer within this time.
+    TimedOut(Duration),
+}
+
 #[derive(Debug)]
 struct Probe {
-    captured: Captured,
+    /// The certificates the server sent, DER encoded, server certificate first.
+    chain: Vec<Vec<u8>>,
     failure: Option<Failure>,
+    /// `None` if no certificate was received.
+    trust: Option<Trust>,
 }
 
-/// Asks the real (OS) verifier for its opinion and writes it down, but never
-/// refuses the certificate, so the handshake finishes and we can read it.
-/// Only used to look at the certificate; no data is ever sent over this connection.
+/// Accepts any certificate (and writes the chain down), so the handshake never
+/// waits for the operating system. Only used to look at the certificate; no data
+/// is ever sent over this connection. Whether the certificate is trustworthy is
+/// decided separately, in `TlsCheck::judge`.
 #[derive(Debug)]
-struct CaptureVerifier {
-    inner: Verifier,
-    state: Arc<Mutex<Captured>>,
+struct CaptureChain {
+    algorithms: WebPkiSupportedAlgorithms,
+    chain: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
-impl ServerCertVerifier for CaptureVerifier {
+impl ServerCertVerifier for CaptureChain {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
     ) -> Result<ServerCertVerified, RustlsError> {
-        let verdict = self
-            .inner
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
-            .map(|_| ());
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.chain = std::iter::once(end_entity)
+        let mut chain = self.chain.lock().unwrap_or_else(|e| e.into_inner());
+        *chain = std::iter::once(end_entity)
             .chain(intermediates)
             .map(|c| c.as_ref().to_vec())
             .collect();
-        state.verdict = Some(verdict);
         Ok(ServerCertVerified::assertion())
     }
 
+    // The handshake still checks that the server really owns the key of the
+    // certificate it sent. That is plain math, no system calls.
     fn verify_tls12_signature(
         &self,
         message: &[u8],
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, RustlsError> {
-        self.inner.verify_tls12_signature(message, cert, dss)
+        verify_tls12_signature(message, cert, dss, &self.algorithms)
     }
 
     fn verify_tls13_signature(
@@ -253,11 +318,11 @@ impl ServerCertVerifier for CaptureVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, RustlsError> {
-        self.inner.verify_tls13_signature(message, cert, dss)
+        verify_tls13_signature(message, cert, dss, &self.algorithms)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.inner.supported_verify_schemes()
+        self.algorithms.supported_schemes()
     }
 }
 
@@ -293,16 +358,23 @@ fn parse_cert(der: &[u8]) -> Result<CertInfo, String> {
 
 /// "Common name (Organization)", falling back to the full distinguished name.
 fn name_text(name: &X509Name) -> String {
-    let cn = name.iter_common_name().next().and_then(|a| a.as_str().ok());
-    let org = name
-        .iter_organization()
-        .next()
-        .and_then(|a| a.as_str().ok());
+    let cn = name.iter_common_name().next().map(attribute_text);
+    let org = name.iter_organization().next().map(attribute_text);
     match (cn, org) {
         (Some(c), Some(o)) if c != o => format!("{c} ({o})"),
-        (Some(c), _) => c.to_string(),
-        (None, Some(o)) => o.to_string(),
+        (Some(c), _) => c,
+        (None, Some(o)) => o,
         (None, None) => name.to_string(),
+    }
+}
+
+/// The text of one name part. Old certificates store some names (for example
+/// wildcard names like `*.example.com`) as TeletexString, which `as_str` refuses;
+/// those are read as plain Latin-1 text, which is right for ASCII.
+fn attribute_text(attribute: &AttributeTypeAndValue) -> String {
+    match attribute.as_str() {
+        Ok(text) => text.to_string(),
+        Err(_) => attribute.as_slice().iter().map(|&b| b as char).collect(),
     }
 }
 
@@ -327,7 +399,7 @@ fn analyze(probe: &Probe, label: &str, now: i64) -> Vec<Finding> {
         out.extend(failure_findings(failure, label));
     }
 
-    let info = match probe.captured.chain.first() {
+    let info = match probe.chain.first() {
         Some(der) => match parse_cert(der) {
             Ok(info) => Some(info),
             Err(reason) => {
@@ -347,8 +419,12 @@ fn analyze(probe: &Probe, label: &str, now: i64) -> Vec<Finding> {
     // Findings about the certificate itself. The certificate's details (who it was
     // issued to and by, and its dates) are added once, to the first of them.
     let mut cert_findings = Vec::new();
-    if let Some(Err(error)) = &probe.captured.verdict {
-        cert_findings.extend(verdict_findings(error, info.as_ref(), label));
+    match &probe.trust {
+        Some(Trust::Verdict(Err(error))) => {
+            cert_findings.extend(verdict_findings(error, info.as_ref(), label));
+        }
+        Some(Trust::TimedOut(limit)) => cert_findings.push(trust_timeout_finding(label, *limit)),
+        Some(Trust::Verdict(Ok(()))) | None => {}
     }
     if let Some(info) = &info {
         cert_findings.extend(date_findings(info, now));
@@ -359,6 +435,26 @@ fn analyze(probe: &Probe, label: &str, now: i64) -> Vec<Finding> {
     }
     out.extend(cert_findings);
     out
+}
+
+/// The system's certificate check did not answer in time. The dates were still checked.
+fn trust_timeout_finding(label: &str, limit: Duration) -> Finding {
+    Finding::new(
+        NAME,
+        Severity::Low,
+        "Could not tell in time whether the certificate is trusted",
+        format!(
+            "The system's certificate check for {label} gave no answer within {} seconds, so \
+             trust was not verified. It can be slow when it looks up revocation information \
+             online and that is slow or blocked on your network. The certificate's dates were still checked.",
+            limit.as_secs()
+        ),
+        format!(
+            "Run the scan again. If it keeps happening, check that your network or proxy does not \
+             block the certificate authority's servers. You can also look at the certificate yourself:\n\
+             openssl s_client -connect {label} -showcerts"
+        ),
+    )
 }
 
 fn failure_findings(failure: &Failure, label: &str) -> Vec<Finding> {
@@ -528,7 +624,7 @@ fn certificate_line(c: &CertInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcgen::{date_time_ymd, CertificateParams, DnType, KeyPair};
+    use rcgen::{date_time_ymd, CertificateParams, DnType, DnValue, KeyPair};
     use tokio::{io::AsyncWriteExt, net::TcpListener};
     use tokio_rustls::{
         rustls::{
@@ -644,6 +740,89 @@ mod tests {
         let f = verdict_findings(&err, None, "a.test:443");
         assert_eq!(f[0].severity, Severity::High);
         assert!(f[0].title.contains("host name"));
+    }
+
+    // ---- the two steps are independent: a slow system check hides nothing ----
+
+    /// DER bytes of a self-signed certificate.
+    fn make_cert_der(valid_from: i32, valid_to: i32, common_name: DnValue) -> Vec<u8> {
+        let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, common_name);
+        params.not_before = date_time_ymd(valid_from, 1, 1);
+        params.not_after = date_time_ymd(valid_to, 1, 1);
+        let key = KeyPair::generate().unwrap();
+        params.self_signed(&key).unwrap().der().to_vec()
+    }
+
+    fn timed_out_probe(der: Vec<u8>) -> Probe {
+        Probe {
+            chain: vec![der],
+            failure: None,
+            trust: Some(Trust::TimedOut(Duration::from_secs(5))),
+        }
+    }
+
+    #[test]
+    fn slow_system_check_is_reported_as_low_and_the_dates_still_count() {
+        let der = make_cert_der(2020, 2099, DnValue::Utf8String("sentinel-test".into()));
+        let findings = analyze(&timed_out_probe(der), "a.test:443", now_unix());
+        assert_eq!(findings.len(), 1, "got {findings:#?}");
+        assert_eq!(findings[0].severity, Severity::Low);
+        assert!(findings[0].title.contains("Could not tell in time"));
+        // The certificate was read without the system's help.
+        assert!(
+            findings[0].why.contains("sentinel-test"),
+            "got {}",
+            findings[0].why
+        );
+    }
+
+    #[test]
+    fn expired_certificate_is_found_even_when_the_system_check_is_too_slow() {
+        let der = make_cert_der(2019, 2020, DnValue::Utf8String("old".into()));
+        let findings = analyze(&timed_out_probe(der), "a.test:443", now_unix());
+        let expired = findings
+            .iter()
+            .find(|f| f.title.contains("expired"))
+            .unwrap_or_else(|| panic!("got {findings:#?}"));
+        assert_eq!(expired.severity, Severity::High);
+        assert!(findings
+            .iter()
+            .any(|f| f.title.contains("Could not tell in time")));
+    }
+
+    #[tokio::test]
+    async fn deadline_returns_the_result_when_work_is_quick() {
+        let answer = run_with_deadline(Duration::from_secs(5), || 42).await;
+        assert_eq!(answer, Some(42));
+    }
+
+    #[tokio::test]
+    async fn deadline_gives_up_on_work_that_takes_too_long() {
+        let started = std::time::Instant::now();
+        let answer = run_with_deadline(Duration::from_millis(150), || {
+            std::thread::sleep(Duration::from_secs(3));
+            42
+        })
+        .await;
+        assert_eq!(answer, None);
+        // We did not wait for the slow work.
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn old_style_teletex_names_are_read_correctly() {
+        // Old certificates store wildcard names as TeletexString; this used to
+        // fall back to printing the whole distinguished name.
+        let teletex = DnValue::TeletexString("*.badssl.test".try_into().unwrap());
+        let info = parse_cert(&make_cert_der(2020, 2099, teletex)).unwrap();
+        assert_eq!(info.subject, "*.badssl.test");
     }
 
     // ---- against a local TLS server (no internet needed) ----

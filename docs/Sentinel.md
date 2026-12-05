@@ -3,7 +3,7 @@
 > **Tagline:** Know Your Security.  
 > **Language:** Rust  
 > **Project Type:** Modular Security Toolkit / CLI  
-> **Current Version:** v0.6.1  
+> **Current Version:** v0.6.2  
 > **Status:** In Development  
 > **License:** MIT
 
@@ -315,6 +315,17 @@ Sürüm gerçek sitelerde denendi (`self-signed.badssl.com`, `wrong.host.badssl.
 - `https-redirect`, `https://` adresinde yalnızca verilen adresin yönlendirme zincirine bakıyordu; bu yüzden PASS, `http://` adresinin https'e yönlendiğini kanıtlamıyordu. Artık `https://` hedeflerinde aynı host'un düz `http://` adresi de denenir (yol ve sorgu atılır, yalnızca varsayılan port). Port 80 kapalıysa host yalnızca HTTPS konuşuyordur ve bu bir bulgu değildir. Bu, "kontroller istek atmaz" kuralının TLS'ten sonraki ikinci istisnasıdır; istek 500 ms bekleme kuralına uyar.
 - Sertifika bilgisi ayrı bir INFO bulgusu olarak "nothing to fix here" diyerek görünüyordu ve kontrolü gereksiz yere FAIL gösteriyordu. Artık bilgi ilk sertifika bulgusunun içinde.
 - Bağlantı hatası mesajı kısaltıldı: yalnızca en derindeki neden gösterilir (örneğin `invalid peer certificate: UnknownIssuer`). Adres zaten mesajın başında yazıyor.
+
+**v0.6.2 (Windows'ta gerçek sitede bulunan takılma):**
+
+`expired.badssl.com` taramasında aynı sertifika bazen 2,5 saniyede doğru raporlanıyor, bazen de takılıp zaman aşımına uğruyordu (`curl` ise anında "süresi dolmuş" diyordu). En olası neden: Windows'un sertifika kontrolü bazen yavaş (örneğin ağdan iptal bilgisi sorgularken). Bu tahmin kanıtlanmadı; düzeltme, nedenden bağımsız olarak takılmanın hiçbir şeyi gizlememesini sağlıyor:
+
+- TLS kontrolü iki adıma ayrıldı. 1) Okuma: el sıkışma işletim sistemine hiçbir şey sormadan biter ve sertifika zinciri alınır. 2) Yargılama: zincir, ayrı bir iş parçacığında ve kendi süre sınırıyla (bağlantı süresi, varsayılan 5 sn) işletim sisteminin güven kontrolüne verilir. Yetişmezse "Could not tell in time whether the certificate is trusted" (LOW) bulgusu çıkar; tarihler ve süre dolumu kendi kodumuzla okunduğu için yine raporlanır.
+- İş parçacığı için `spawn_blocking` yerine düz `std::thread` kullanıldı: engellenmiş bir çağrı iptal edilemez ve çalışma zamanı program kapanırken onu beklerdi.
+- Sayfa `https://` adresinde zaman aşımına uğrarsa TLS kontrolü yine çalışır (bağlantı hatasında zaten çalışıyordu). Sayfa kontrolleri `SKIP` olur.
+- Zaman aşımı mesajı artık "while connecting" veya "while waiting for the response" der. Bağlantı süresi ile toplam süre eşitken (`--timeout 5` veya daha az) hangisinin önce bittiği belirsiz olabilir; varsayılan ayarlarda doğrudur.
+- Sertifika konu adı: eski CA'lar `*.example.com` gibi isimleri TeletexString olarak saklıyor. Okunamayınca tam isim basılıyordu (`OU=..., CN=...`); artık yalnızca ortak ad görünür.
+- Yeni testler: yavaş sistem kontrolünde süre dolumunun yine bulunması, süre sınırı yardımcısı, eski usul isimler ve takılan bağlantı kurulumunda TLS kontrolünün çalışması (entegrasyon).
 
 **Release Goal:** Stabil ve güvenilir bir sürüm adayı.
 

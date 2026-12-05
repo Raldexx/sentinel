@@ -1,12 +1,26 @@
 use thiserror::Error;
 
+fn phase(connecting: &bool) -> &'static str {
+    if *connecting {
+        "while connecting"
+    } else {
+        "while waiting for the response"
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SentinelError {
     #[error("invalid target '{input}': {reason}")]
     InvalidTarget { input: String, reason: String },
 
-    #[error("request to {url} timed out after {seconds}s")]
-    Timeout { url: String, seconds: u64 },
+    #[error("request to {url} timed out after {seconds}s {}", phase(.connecting))]
+    Timeout {
+        url: String,
+        seconds: u64,
+        /// `true` if it happened while connecting (TCP and TLS handshake, which
+        /// includes the certificate check), `false` while waiting for the answer.
+        connecting: bool,
+    },
 
     #[error("could not connect to {url}: {reason}")]
     ConnectionFailed { url: String, reason: String },

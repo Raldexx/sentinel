@@ -53,11 +53,16 @@ async fn scan(
     };
 
     // A broken certificate stops the page from loading, and that is when the
-    // certificate details matter most. So when the connection failed, the scan
-    // goes on without the page: checks that need it are skipped, the TLS check
-    // still runs. For other load errors (a timeout, for example) nothing more
-    // is tried, since the host is not answering.
-    let go_on_without_page = matches!(load_error, Some(SentinelError::ConnectionFailed { .. }));
+    // certificate details matter most. So when the connection failed, or an
+    // https:// address timed out (the certificate check is part of connecting, and
+    // when it is slow the page times out), the scan goes on without the page:
+    // checks that need it are skipped, the TLS check still runs. For other load
+    // errors nothing more is tried, since the host is not answering.
+    let go_on_without_page = match &load_error {
+        Some(SentinelError::ConnectionFailed { .. }) => true,
+        Some(SentinelError::Timeout { .. }) => target.url.scheme() == "https",
+        _ => false,
+    };
     let ctx = ScanContext { target, response };
     let results = if load_error.is_none() || go_on_without_page {
         Engine::new(selected).run(&ctx).await

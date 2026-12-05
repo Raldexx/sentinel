@@ -299,6 +299,7 @@ mod tests {
         let error = SentinelError::Timeout {
             url: "https://example.com/".to_string(),
             seconds: 10,
+            connecting: false,
         };
         let report = Report::new(&target, at(0), None, &[], Some(&error));
         let v = json_of(&report);

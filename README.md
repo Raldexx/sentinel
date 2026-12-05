@@ -5,7 +5,7 @@
 A modular Rust CLI that checks a website's basic security setup and tells you
 **what is wrong, why it matters, and how to fix it**.
 
-**Status:** v0.6.1 - HTTP scanner, security header checks, TLS certificate check, JSON reports, a modular check engine and a full test suite.
+**Status:** v0.6.2 - HTTP scanner, security header checks, TLS certificate check, JSON reports, a modular check engine and a full test suite.
 
 ## Usage
 
@@ -18,7 +18,7 @@ cargo run -- scan https://example.com --skip csp
 cargo run -- --help
 ```
 
-What v0.6.1 checks:
+What v0.6.2 checks:
 
 | Check | What it looks at |
 |---|---|
@@ -52,6 +52,10 @@ Useful to know:
 - For an `https://` address, `https-redirect` also requests `http://` + the same
   host (path and query dropped, default port only). If nothing answers on plain
   HTTP, the host is HTTPS-only and that is not a finding.
+- The TLS check reads the certificate first, without asking the operating system
+  anything, and then asks the system whether it is trusted, with its own time
+  limit. If the system's check is too slow, you get a LOW finding saying so, and
+  the dates and expiry are still reported.
 - If the page itself cannot be loaded because of the connection (a broken
   certificate does this), Sentinel still runs the TLS check on its own to show why.
 - Sentinel waits 500 ms between requests (and before the TLS connection).

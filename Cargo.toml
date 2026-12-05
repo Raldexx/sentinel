@@ -1,6 +1,6 @@
 [package]
 name = "sentinel"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 description = "Know Your Security. A modular Rust security toolkit."
 license = "MIT"
@@ -12,7 +12,7 @@ serde = { version = "1", features = ["derive"] }     # turns findings and report
 serde_json = "1"                                     # writes the JSON report
 tracing = "0.1"                                      # logging
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # print the logs
-tokio = { version = "1", features = ["rt", "macros", "time", "net"] } # async runtime (net: TLS connection)
+tokio = { version = "1", features = ["rt", "macros", "time", "net", "sync"] } # async runtime (net: TLS connection, sync: waiting for a helper thread)
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }  # HTTP client
 url = "2"                                            # URL parsing and validation
 async-trait = "0.1"                                  # async fn in `dyn Check` (the TLS check needs it)

@@ -283,13 +283,45 @@ fn silent_server_ends_with_a_timeout_error() {
 
     assert_eq!(run.code(), 1);
     assert!(
-        run.stderr().contains("timed out after 1s"),
+        run.stderr()
+            .contains("timed out after 1s while waiting for the response"),
         "got:\n{}",
         run.stderr()
     );
     assert!(run.took < Duration::from_secs(8), "took {:?}", run.took);
     // Nothing was printed as a report: there is no page to report on.
     assert!(!run.stdout().contains("Findings"));
+}
+
+#[test]
+fn stalled_connection_setup_still_gets_the_tls_check() {
+    // The server accepts the connection but never answers the TLS handshake. That
+    // is how a slow certificate check looks from outside: the page times out while
+    // connecting. The TLS check must still run and say what it saw.
+    let server = FakeServer::start(|_, _| Reply::Hold);
+    let run = sentinel(&[
+        "scan",
+        &format!("https://127.0.0.1:{}/", server.port),
+        "--timeout",
+        "1",
+    ]);
+
+    assert_eq!(run.code(), 1);
+    assert!(
+        run.stderr().contains("timed out after 1s"),
+        "got:\n{}",
+        run.stderr()
+    );
+    let out = run.stdout();
+    assert!(
+        out.contains(&format!(
+            "TLS handshake with 127.0.0.1:{} timed out",
+            server.port
+        )),
+        "got:\n{out}"
+    );
+    assert!(out.contains("SKIP  hsts"));
+    assert!(run.took < Duration::from_secs(10), "took {:?}", run.took);
 }
 
 #[test]
