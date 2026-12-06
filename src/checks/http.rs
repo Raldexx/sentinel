@@ -9,7 +9,7 @@ use crate::core::{
     context::{HttpResponse, ScanContext},
     error::SentinelError,
     finding::{Finding, Severity},
-    target::Target,
+    target::{redact_url, Target},
 };
 use crate::http::client::HttpClient;
 
@@ -118,7 +118,8 @@ fn analyze_redirects(target: &Target, r: &HttpResponse) -> Vec<Finding> {
             "HTTPS address redirects back to plain HTTP",
             format!(
                 "{} sends visitors to {}. Anything they send after that is not encrypted.",
-                hop.from, hop.to
+                redact_url(&hop.from),
+                redact_url(&hop.to)
             ),
             "Keep https:// in every redirect target, and never redirect from HTTPS to HTTP.",
         ));
@@ -138,7 +139,7 @@ fn analyze_redirects(target: &Target, r: &HttpResponse) -> Vec<Finding> {
         }
     }
 
-    if let Some(next) = &r.stopped_redirect {
+    if let Some(next) = r.stopped_redirect.as_ref().map(redact_url) {
         out.push(Finding::new(
             name,
             Severity::Info,

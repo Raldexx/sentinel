@@ -11,7 +11,7 @@ use crate::config::settings::ScanSettings;
 use crate::core::{
     context::{HttpResponse, RedirectHop},
     error::SentinelError,
-    target::Target,
+    target::{redact_url, Target},
 };
 
 /// A polite HTTP client: short timeouts, limited redirects, and a pause
@@ -52,7 +52,7 @@ impl HttpClient {
 
         loop {
             self.throttle().await;
-            debug!(url = %current, "sending request");
+            debug!(url = %redact_url(&current), "sending request");
 
             let response = self
                 .client
@@ -118,7 +118,10 @@ impl HttpClient {
     }
 
     fn map_error(&self, url: &Url, e: reqwest::Error) -> SentinelError {
-        let url = url.to_string();
+        // The address is shown in redacted form; reqwest would repeat it in full
+        // (query values included) inside its own message, so it is removed there.
+        let url = redact_url(url);
+        let e = e.without_url();
         if e.is_timeout() {
             let connecting = e.is_connect();
             let limit = if connecting {

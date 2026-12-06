@@ -1,0 +1,79 @@
+name: Release
+
+# Runs when a version tag is pushed, for example:  git tag v1.0.0 && git push origin v1.0.0
+# A tag with a dash (v1.0.0-rc.1) is published as a pre-release: a safe way to try this out.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+            binary: sentinel
+          - os: windows-latest
+            name: windows-x86_64
+            binary: sentinel.exe
+          - os: macos-latest
+            name: macos-arm64
+            binary: sentinel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag must match the version in Cargo.toml
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          BASE="${VERSION%%-*}"
+          grep -q "^version = \"${BASE}\"" Cargo.toml || { echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml"; exit 1; }
+
+      - name: Tests
+        run: cargo test --locked --no-fail-fast
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          DIR="sentinel-${VERSION}-${{ matrix.name }}"
+          mkdir "$DIR"
+          cp "target/release/${{ matrix.binary }}" LICENSE README.md THIRD_PARTY_LICENSES.md CHANGELOG.md "$DIR/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "$DIR.zip" "$DIR" > /dev/null
+          else
+            zip -r "$DIR.zip" "$DIR" > /dev/null
+          fi
+          echo "ASSET=$DIR.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum *.zip > SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

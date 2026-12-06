@@ -1,9 +1,14 @@
 [package]
 name = "sentinel"
-version = "0.6.2"
+version = "1.0.0"
 edition = "2021"
+# The oldest Rust that the dependencies allow (checked: builds on 1.89 and newer).
+rust-version = "1.88"
 description = "Know Your Security. A modular Rust security toolkit."
 license = "MIT"
+readme = "README.md"
+keywords = ["security", "scanner", "tls", "http-headers", "cli"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }      # command-line arguments

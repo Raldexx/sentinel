@@ -9,7 +9,7 @@ use crate::core::{
     context::ScanContext,
     engine::{Engine, Status},
     error::SentinelError,
-    target::Target,
+    target::{redact_url, Target},
 };
 use crate::http::client::HttpClient;
 use crate::reports::{json, terminal};
@@ -40,7 +40,7 @@ async fn scan(
     let settings = ScanSettings::default().with_timeout_secs(timeout_secs);
     let selected = checks::select(checks::registry(&settings), only, skip)?;
 
-    info!(target = %target.url, "scan starting");
+    info!(target = %redact_url(&target.url), "scan starting");
     let started_at = SystemTime::now();
 
     // Printed to stderr so it never ends up inside piped or saved reports.

@@ -3,7 +3,7 @@
 > **Tagline:** Know Your Security.  
 > **Language:** Rust  
 > **Project Type:** Modular Security Toolkit / CLI  
-> **Current Version:** v0.6.2  
+> **Current Version:** v1.0.0  
 > **Status:** In Development  
 > **License:** MIT
 
@@ -341,6 +341,28 @@ Sürüm gerçek sitelerde denendi (`self-signed.badssl.com`, `wrong.host.badssl.
 - GitHub Releases.
 - İlk stabil sürüm.
 
+**Uygulama notları (v1.0.0):**
+
+- README baştan yazıldı: kurulum (hazır program ya da kaynaktan, gereken Rust sürümü ve C derleyicisi), hızlı başlangıç, seçenekler, kontrol tablosu, sonucu okuma (PASS/FAIL/SKIP/ERROR ve çıkış kodları), JSON raporu, "ne gönderir, ne gizler" ve kararlılık sözü.
+- Yardım ekranı: `sentinel scan --help` artık tüm kontrol adlarını, örnekleri ve çıkış kodlarını gösterir. Bir test, kayıttaki her kontrolün bu listede olmasını zorunlu kılar.
+- Lisans kontrolü: Sentinel MIT. 208 bağımlılığın hepsi izin verici lisanslı (MIT, Apache-2.0, ISC, BSD, Zlib, Unicode, CC0, Unlicense, CDLA-Permissive). `r-efi` yalnızca bir seçenek olarak LGPL sunuyor, MIT/Apache ile de alınabiliyor. Liste `THIRD_PARTY_LICENSES.md` içinde (yalnızca liste; lisans metinlerinin kendisi her paketin kaynağında).
+- Minimum Rust sürümü: 1.88 (bağımlılıkların istediği en yüksek sürüm; 1.89 ve 1.91 ile derlendiği denendi, 1.85 reddediliyor). `Cargo.toml`'da `rust-version` olarak yazıldı.
+- GitHub Releases: `.github/workflows/release.yml`, `v*` etiketi gönderilince Windows, Linux ve macOS için testleri çalıştırır, programı derler, `.zip` paketler (program, LICENSE, README, THIRD_PARTY_LICENSES, CHANGELOG), `SHA256SUMS.txt` üretir ve yayınlar. Etiket `Cargo.toml` sürümüyle uyuşmuyorsa durur. Tire içeren etiket (`v1.0.0-rc.1`) ön sürüm olur. Bu iş akışı GitHub'da henüz denenmedi; önce bir `-rc.1` etiketiyle denenmesi önerilir.
+- `CHANGELOG.md`: v0.1.0'dan v1.0.0'a sürüm notları.
+- Kararlılık sözü (README): 1.x içinde komut satırı seçenekleri, çıkış kodları, kontrol adları ve JSON raporunun düzeni (`schema_version: 1`) uyumlu kalır. Yeni kontroller eklenebilir.
+
+**Güvenlik ve etik maddelerinin gözden geçirilmesi (bölüm 5):**
+
+| Madde | Durum |
+|---|---|
+| Yetkisiz tarama yapılmamalı | Araç yalnızca yazılan adresi tarar, başka host'a yönlendirmeyi izlemez. İzin kullanıcının sorumluluğu; README ve yardım ekranı bunu söyler. |
+| Tarama istekleri kontrollü olmalı | Evet: en çok 5 yönlendirme, zaman aşımları, gövde indirilmez (testle korunur). |
+| Rate limiting uygulanmalı | Evet: aynı host'a istekler arasında 500 ms (TLS bağlantısı ve `http://` sınaması dahil). |
+| Tarama başlamadan önce izin uyarısı gösterilmeli | Evet (standart hataya yazılır, raporu kirletmez). Hatalı `--only` adı gibi tarama hiç başlamadan biten durumlarda gösterilmez. |
+| Hassas veriler raporlarda maskelenmeli | v1.0.0'da yapıldı. Daha önce adresteki `?token=...` terminale, JSON raporuna ve hata mesajlarına olduğu gibi çıkıyordu. Artık sorgu değerleri, parça (`#...`) ve kullanıcı adı/parola gizlenir. Sınır: yolun içindeki sırlar (`/reset/abc123`) tanınamaz. |
+| Kullanıcıya yapılan kontroller açıkça gösterilmeli | Evet: her taramada "Checks" listesi; atlanan ve hata veren kontroller nedeniyle görünür. |
+| Varsayılan ayarlar güvenli olmalı | Evet: 10 sn zaman aşımı, 5 sn bağlantı, 5 yönlendirme, 500 ms bekleme. |
+
 **Release Goal:** Sentinel v1.0.0 public release.
 
 ---
@@ -400,7 +422,7 @@ v1.0 sonrasına bırakılan özellikler:
 |v0.4.0|Reporting (JSON)|Done|
 |v0.5.0|Modular Engine|Done|
 |v0.6.0|Testing & Optimization|Done|
-|v1.0.0|Stable Release|Not Started|
+|v1.0.0|Stable Release|Done|
 
 ---
 

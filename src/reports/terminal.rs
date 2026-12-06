@@ -4,6 +4,7 @@ use crate::core::{
     context::ScanContext,
     engine::{CheckResult, Status},
     finding::Severity,
+    target::redact_url,
 };
 use crate::reports::summary::{sorted_findings, Summary};
 
@@ -19,20 +20,31 @@ pub fn print(ctx: &ScanContext, results: &[CheckResult]) {
         ))
     );
     println!();
-    println!("Target:    {}", ctx.target.url);
+    println!("Target:    {}", redact_url(&ctx.target.url));
     match &ctx.response {
         Some(r) => {
-            println!("Response:  HTTP {} from {}", r.status, r.final_url);
+            println!(
+                "Response:  HTTP {} from {}",
+                r.status,
+                redact_url(&r.final_url)
+            );
 
             if !r.redirects.is_empty() || r.stopped_redirect.is_some() {
                 println!("Redirects:");
                 for hop in &r.redirects {
-                    println!("  {}  {} -> {}", hop.status, hop.from, hop.to);
+                    println!(
+                        "  {}  {} -> {}",
+                        hop.status,
+                        redact_url(&hop.from),
+                        redact_url(&hop.to)
+                    );
                 }
                 if let Some(next) = &r.stopped_redirect {
                     println!(
                         "  {}  {} -> {} (different host, not followed)",
-                        r.status, r.final_url, next
+                        r.status,
+                        redact_url(&r.final_url),
+                        redact_url(next)
                     );
                 }
             }

@@ -95,7 +95,9 @@ fn hsts(r: &HttpResponse) -> Vec<Finding> {
             "Without HSTS, a browser may first try plain HTTP, which lets someone on the network \
              downgrade or intercept the connection.",
             "Add this header to your HTTPS responses:\n\
-             Strict-Transport-Security: max-age=31536000; includeSubDomains",
+             Strict-Transport-Security: max-age=31536000; includeSubDomains\n\
+             If some of your subdomains do not support HTTPS yet, start with a short time and\n\
+             without includeSubDomains: Strict-Transport-Security: max-age=300",
         )];
     };
 

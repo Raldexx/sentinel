@@ -11,7 +11,7 @@ use crate::core::{
     engine::{CheckResult, Status},
     error::SentinelError,
     finding::Finding,
-    target::Target,
+    target::{redact_url, Target},
 };
 use crate::reports::summary::{sorted_findings, Summary};
 
@@ -24,6 +24,9 @@ use crate::reports::summary::{sorted_findings, Summary};
 ///   missing) are not errors; they show up in `checks` with their reason.
 #[derive(Debug, Serialize)]
 pub struct Report {
+    /// Version of the layout of this file. It changes only if a field is removed or
+    /// renamed; adding fields does not change it.
+    schema_version: u32,
     sentinel_version: &'static str,
     target: String,
     /// When the scan started, UTC (RFC 3339).
@@ -80,21 +83,22 @@ impl Report {
         let findings = sorted_findings(results);
         Self {
             sentinel_version: env!("CARGO_PKG_VERSION"),
-            target: target.url.to_string(),
+            schema_version: 1,
+            target: redact_url(&target.url),
             scanned_at: rfc3339_utc(unix_seconds(scanned_at)),
             response: response.map(|r| ResponseInfo {
-                final_url: r.final_url.to_string(),
+                final_url: redact_url(&r.final_url),
                 status: r.status,
                 redirects: r
                     .redirects
                     .iter()
                     .map(|h| RedirectInfo {
-                        from: h.from.to_string(),
+                        from: redact_url(&h.from),
                         status: h.status,
-                        to: h.to.to_string(),
+                        to: redact_url(&h.to),
                     })
                     .collect(),
-                stopped_redirect: r.stopped_redirect.as_ref().map(|u| u.to_string()),
+                stopped_redirect: r.stopped_redirect.as_ref().map(redact_url),
             }),
             summary: Summary::from_findings(&findings),
             checks: results
@@ -248,6 +252,7 @@ mod tests {
         );
         let v = json_of(&report);
 
+        assert_eq!(v["schema_version"], 1);
         assert_eq!(v["sentinel_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(v["target"], "https://example.com/");
         assert_eq!(v["scanned_at"], "2027-01-15T08:00:00Z");

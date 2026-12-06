@@ -517,6 +517,82 @@ fn unwritable_report_path_is_an_error_but_the_scan_output_is_kept() {
 }
 
 #[test]
+fn secrets_in_the_address_never_reach_the_output() {
+    // The server redirects to another host, with a secret in that address too.
+    let server = FakeServer::start(|_, _| {
+        Reply::Send(http_reply(
+            "302 Found",
+            &[(
+                "Location",
+                "http://other.invalid/next?session=SECRET456&x=1#frag",
+            )],
+        ))
+    });
+    let path = temp_report("redacted");
+    let run = sentinel(&[
+        "scan",
+        &server.url("/start?token=SECRET123&page=2"),
+        "--only",
+        "http-status,https-redirect",
+        "--output",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(run.code(), 0, "stderr: {}", run.stderr());
+
+    let report = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    for (name, text) in [
+        ("stdout", run.stdout()),
+        ("stderr", run.stderr()),
+        ("report", report.clone()),
+    ] {
+        assert!(
+            !text.contains("SECRET123"),
+            "{name} leaked the token:\n{text}"
+        );
+        assert!(
+            !text.contains("SECRET456"),
+            "{name} leaked the session:\n{text}"
+        );
+        assert!(!text.contains("frag"), "{name} kept the fragment:\n{text}");
+    }
+    // The parameter names are still visible, with hidden values.
+    assert!(run.stdout().contains("token=***"), "got:\n{}", run.stdout());
+    assert!(report.contains("session=***"));
+}
+
+#[test]
+fn secrets_do_not_leak_through_error_messages() {
+    let port = closed_port();
+    let run = sentinel(&[
+        "scan",
+        &format!("http://127.0.0.1:{port}/?token=SECRET123"),
+        "--only",
+        "hsts",
+    ]);
+    assert_eq!(run.code(), 1);
+    assert!(
+        !run.stderr().contains("SECRET123"),
+        "got:\n{}",
+        run.stderr()
+    );
+    assert!(!run.stdout().contains("SECRET123"));
+    assert!(run.stderr().contains("could not connect"));
+}
+
+#[test]
+fn secrets_do_not_leak_when_the_server_sends_garbage() {
+    // A server that answers with something that is not HTTP. The library's own
+    // error message would repeat the full address (query included).
+    let server = FakeServer::start(|_, _| Reply::Send("this is not http\r\n\r\n".to_string()));
+    let run = sentinel(&["scan", &server.url("/?token=SECRET123"), "--only", "hsts"]);
+    assert_eq!(run.code(), 1, "stdout: {}", run.stdout());
+    let err = run.stderr();
+    assert!(err.contains("failed"), "got:\n{err}");
+    assert!(!err.contains("SECRET123"), "got:\n{err}");
+}
+
+#[test]
 fn help_lists_the_options() {
     let run = sentinel(&["scan", "--help"]);
     assert_eq!(run.code(), 0);
