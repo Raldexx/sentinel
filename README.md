@@ -9,8 +9,8 @@
 A small command-line tool that checks the basic security setup of a website<br>
 and tells you **what is wrong, why it matters, and how to fix it.**
 
-[![Release](https://img.shields.io/github/v/release/YOUR-USERNAME/sentinel?include_prereleases&label=release&color=2dd4bf)](https://github.com/YOUR-USERNAME/sentinel/releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/YOUR-USERNAME/sentinel/ci.yml?branch=main&label=build)](https://github.com/YOUR-USERNAME/sentinel/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Raldexx/sentinel?include_prereleases&label=release&color=2dd4bf)](https://github.com/Raldexx/sentinel/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/Raldexx/sentinel/ci.yml?branch=main&label=build)](https://github.com/Raldexx/sentinel/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20linux-0ea5e9)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B-f97316?logo=rust&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
@@ -71,7 +71,7 @@ Summary: 0 high, 1 medium, 1 low, 0 info
 
 ### Option 1: download the program
 
-Go to the [**Releases**](https://github.com/YOUR-USERNAME/sentinel/releases) page and download the `.zip`
+Go to the [**Releases**](https://github.com/Raldexx/sentinel/releases) page and download the `.zip`
 for your system (Windows, Linux or macOS). Unzip it and run `sentinel` (`sentinel.exe` on Windows).
 Each release also has a `SHA256SUMS.txt` file so you can check your download.
 
@@ -89,7 +89,7 @@ because the TLS library compiles some C code:
 If the build asks for CMake or NASM, install them too.
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/sentinel.git
+git clone https://github.com/Raldexx/sentinel.git
 cd sentinel
 cargo build --release          # the program is target/release/sentinel
 # or install it, so you can run `sentinel` from anywhere:
